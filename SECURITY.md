@@ -10,6 +10,9 @@ Do not file public issues with eToro API credentials, user keys, OAuth tokens, a
 
 - Never commit `.env`, API keys, user keys, OAuth tokens, refresh tokens, cookies, private account identifiers, portfolio exports, brokerage statements, or screenshots with private balances.
 - Keep all eToro credentials and privileged API calls server-side.
+- Dashboard HTML blocks framing by default. `ETORO_YOGI_OS_ORIGIN` permits a
+  single exact loopback origin for the trusted local Yogi OS UI. API requests
+  still require the dashboard's local Host and matching Origin when supplied.
 - Store local demo credentials outside the repository, preferably at `${HOME}/.config/etoro/credentials.json` with `chmod 600`.
 - Default to read-only behavior.
 - Do not durably store account-linked dashboard data. Live read-only provider

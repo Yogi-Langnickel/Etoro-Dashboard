@@ -351,6 +351,20 @@ Browser requests cannot select executables, scripts, strategies, fixtures,
 filesystem paths or allocation parameters. The offline launcher continues to
 deny eToro credentials and provider access.
 
+## Open inside Yogi OS
+
+Start the eToro Dashboard with its Yogi OS origin explicitly enabled.
+
+```sh
+HOST=127.0.0.1 PORT=4173 ETORO_YOGI_OS_ORIGIN=http://127.0.0.1:8766 npm run start
+```
+
+Keep the server running and select **eToro Dashboard** in Yogi OS. If Yogi OS
+uses a custom port, substitute that port for `8766`. Use `npm run start:offline`
+in the same command for credential-free browser checks. Without
+`ETORO_YOGI_OS_ORIGIN`, the dashboard opens as a standalone page and blocks
+embedding.
+
 ## Goals
 
 - View portfolio, watchlist, market, and social-trading data through official eToro API endpoints.

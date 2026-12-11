@@ -4,6 +4,7 @@ import { createServer } from "../src/server.mjs";
 const host = "127.0.0.1";
 const port = Number(process.env.PORT) || 4173;
 const server = createServer({
+  yogiOsOrigin: process.env.ETORO_YOGI_OS_ORIGIN,
   botConfigFile: process.env.DASHBOARD_OFFLINE_CONFIG_FILE,
   moneyMakerRuntimeRoot: process.env.DASHBOARD_OFFLINE_RUNTIME_ROOT,
   moneyMakerStateRoot: process.env.DASHBOARD_OFFLINE_STATE_ROOT,

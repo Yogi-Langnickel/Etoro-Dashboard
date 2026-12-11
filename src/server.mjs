@@ -113,12 +113,24 @@ const JSON_SECURITY_HEADERS = Object.freeze({
   "referrer-policy": "no-referrer",
 });
 
+const STATIC_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'";
 const STATIC_SECURITY_HEADERS = Object.freeze({
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
-  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  "content-security-policy": `${STATIC_CSP}; frame-ancestors 'none'`,
 });
+
+function dashboardHtmlSecurityHeaders(yogiOsOrigin) {
+  if (yogiOsOrigin === undefined) return STATIC_SECURITY_HEADERS;
+
+  const match = typeof yogiOsOrigin === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(yogiOsOrigin);
+  if (!match || match[0] !== yogiOsOrigin || Number(match[1]) > 65535 || match[1] === "80") {
+    throw new Error("ETORO_YOGI_OS_ORIGIN must be an exact http://127.0.0.1:<port> origin with a non-default port.");
+  }
+
+  return { ...STATIC_SECURITY_HEADERS, "content-security-policy": `${STATIC_CSP}; frame-ancestors ${yogiOsOrigin}` };
+}
 
 const STATIC_FILES = new Map([
   ["/", "index.html"],
@@ -295,7 +307,7 @@ function assertSafeStaticPath(pathname) {
   return resolved;
 }
 
-async function serveStatic(request, response, pathname) {
+async function serveStatic(request, response, pathname, htmlSecurityHeaders) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 405, {
       ok: false,
@@ -316,9 +328,10 @@ async function serveStatic(request, response, pathname) {
 
   try {
     const body = await readFile(filePath);
+    const extension = extname(filePath);
     response.writeHead(200, {
-      ...STATIC_SECURITY_HEADERS,
-      "content-type": CONTENT_TYPES[extname(filePath)] ?? "application/octet-stream",
+      ...(extension === ".html" ? htmlSecurityHeaders : STATIC_SECURITY_HEADERS),
+      "content-type": CONTENT_TYPES[extension] ?? "application/octet-stream",
     });
     response.end(request.method === "HEAD" ? undefined : body);
   } catch {
@@ -803,6 +816,7 @@ async function handleApiRoute(pathname, response, options) {
 }
 
 export function createRequestHandler(options = {}) {
+  const htmlSecurityHeaders = dashboardHtmlSecurityHeaders(options.yogiOsOrigin);
   const sessionEvents = [];
   const moneyMakerAdapter = options.moneyMakerAdapter ?? createMoneyMakerAdapter({ runtimeRoot: options.moneyMakerRuntimeRoot, stateRoot: options.moneyMakerStateRoot });
   const providerCache = options.providerCache ?? createReadOnlyProviderCache({
@@ -864,7 +878,7 @@ export function createRequestHandler(options = {}) {
       return;
     }
 
-    await serveStatic(request, response, pathname);
+    await serveStatic(request, response, pathname, htmlSecurityHeaders);
   };
 }
 
@@ -875,7 +889,7 @@ export function createServer(options = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
   const host = resolveDashboardHost(process.env.HOST);
-  const server = createServer();
+  const server = createServer({ yogiOsOrigin: process.env.ETORO_YOGI_OS_ORIGIN });
 
   server.listen(port, host, () => {
     const address = server.address();

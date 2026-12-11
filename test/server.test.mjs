@@ -2222,6 +2222,50 @@ test("static responses include restrictive browser security headers", async () =
   assert.equal(response.headers["content-security-policy"].includes("default-src 'self'"), true);
 });
 
+test("the configured Yogi OS origin can frame only the dashboard HTML", async () => {
+  const yogiOsOrigin = "http://127.0.0.1:8766";
+  const handler = createRequestHandler({ yogiOsOrigin });
+  const standalone = await callHandler(createRequestHandler(), { method: "HEAD", url: "/" });
+  const expectedPolicy = standalone.headers["content-security-policy"]
+    .replace("frame-ancestors 'none'", `frame-ancestors ${yogiOsOrigin}`);
+
+  for (const { method, url } of [{ method: "GET", url: "/index.html" }, { method: "HEAD", url: "/" }]) {
+    const response = await callHandler(handler, { method, url });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["content-type"], "text/html; charset=utf-8");
+    assert.equal(response.headers["content-security-policy"], expectedPolicy);
+    assert.equal(response.headers["referrer-policy"], "no-referrer");
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal(response.text === "", method === "HEAD");
+  }
+
+  const asset = await callHandler(handler, { url: "/app.js" });
+  assert.equal(asset.headers["content-security-policy"], standalone.headers["content-security-policy"]);
+});
+
+test("the Yogi OS frame opt-in rejects origins outside its canonical loopback format", () => {
+  for (const yogiOsOrigin of [
+    "", "http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:08766",
+    "http://127.0.0.1:65536", "http://127.0.0.1:8766/", "http://127.0.0.1:8766\n",
+    "http://127.0.0.1:8766; frame-ancestors *", "http://localhost:8766",
+    "https://127.0.0.1:8766", "http://example.test:8766",
+  ]) {
+    assert.throws(() => createRequestHandler({ yogiOsOrigin }), /ETORO_YOGI_OS_ORIGIN/);
+  }
+});
+
+test("the Yogi OS frame opt-in does not authorize cross-origin dashboard requests", async () => {
+  const yogiOsOrigin = "http://127.0.0.1:8766";
+  const handler = createRequestHandler({ yogiOsOrigin });
+  const response = await callHandler(handler, { headers: { origin: yogiOsOrigin } });
+  assert.equal(response.status, 403);
+  assert.equal(response.json.error.code, "DASHBOARD_REQUEST_FORBIDDEN");
+  assert.equal(response.headers["access-control-allow-origin"], undefined);
+
+  const remoteHost = await callHandler(handler, { url: "/", headers: { host: "example.test:4173" } });
+  assert.equal(remoteHost.status, 403);
+});
+
 test("malformed URL paths return a controlled not-found response", async () => {
   const response = await callHandler(createRequestHandler(), { url: "/bad-%-path" });
 
