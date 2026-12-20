@@ -55,6 +55,17 @@ test("existing cash, deposit and mixed funding reconcile exactly, including upfr
   assert.equal(run(ctx, { purchase: 2, deposit: 2 }).existing, 0);
 });
 
+test("GBX native prices use display FX per penny without a second sterling conversion", () => {
+  const ctx = context();
+  ctx.row.assetCurrency = ctx.row.positions[0].assetCurrency = "GBX";
+  ctx.currency = "AUD";
+  ctx.rate = 1.5;
+  const result = run(ctx, { deposit: 1000, purchase: 1000, price: 250, fx: 2 / 100 });
+  approx(result.extra, 200);
+  approx(result.revised, 1005);
+  approx(result.weighted, (100 + 200 * 250) / 201);
+});
+
 test("fractional acquisition lots with native prices and AUD FX re-mark equity once", () => {
   const ctx = context();
   ctx.currency = "AUD";
@@ -242,4 +253,26 @@ test("quote timing gates derived marks and suggested prices independently from e
     .map(rateUpdatedAt => ({ ...row.positions[0], units: 0.5, rateUpdatedAt }));
   assert.match(quote(view, row).label, /stale.*2025-12-31.*2026-01-01/i);
   assert.equal(quote(view, row).mark, null);
+});
+
+test("undated inputs require an explicit assumption and a funded AUD 1,000 shock never alters broker evidence", () => {
+  const ctx = context();
+  ctx.currency = "AUD";
+  ctx.rate = 1.5;
+  ctx.row.positions[0].rateUpdatedAt = null;
+  const q = globalThis.PortfolioSimulator.quote(ctx.view, ctx.row);
+  assert.deepEqual([q.price, q.seed, q.mark], [110, null, null]);
+  const args = { deposit: 1000, purchase: 1000, fx: 1.5, recurring: 100, annual: 0 };
+  assert.ok(run(ctx, { ...args, price: q.seed }).error);
+  for (const years of [5, 10, 15, 20]) {
+    const r = run(ctx, { ...args, price: q.price, years });
+    approx(r.extra, 1000 / 165);
+    approx(r.weighted, (100 + 1000 / 1.5) / (1 + 1000 / 165));
+    approx(r.allocation, 1165 / 2515 * 100);
+    approx(r.shocks.find(item => item.percent === 80).losses[0], 932);
+    approx(r.series.at(-1).value, 1165 + 1200 * years);
+    assert.equal(globalThis.PortfolioSimulator.quote(ctx.view, ctx.row).mark, null);
+  }
+  ctx.row.positions[0].currentPrice = 111;
+  assert.equal(globalThis.PortfolioSimulator.quote(ctx.view, ctx.row).price, null);
 });

@@ -137,8 +137,10 @@ test("configured but unauthorized profiles stay 401 on every provider route, wit
       assert.doesNotMatch(JSON.stringify(result.json), /private provider error|synthetic-api-key-|synthetic-user-key-/);
     }
   }
-  const status = await call(handler, "/api/etoro/status");
-  assert.deepEqual(status.json.profileReadiness, { real: "unauthorized-or-expired", demo: "unauthorized-or-expired" });
+  for (const environment of ["real", "demo"]) {
+    const status = await call(handler, selected("/api/etoro/profile-status", environment));
+    assert.equal(status.json.profileReadiness[environment], "unauthorized-or-expired");
+  }
 });
 
 test("authentication rejection during batched rates cannot be hidden as partial success", async () => {
@@ -215,7 +217,7 @@ test("actual provider readiness preserves rate-limit, timeout and malformed cate
     ["provider-unavailable", () => new Response("private failure", { status: 503 })],
   ]) {
     const { handler } = harness({ environments: ["real"], respond: providerReply });
-    const status = await call(handler, "/api/etoro/status");
+    const status = await call(handler, "/api/etoro/profile-status?environment=real");
     assert.deepEqual(status.json.profileReadiness, { real: category, demo: "not-configured" });
     assert.doesNotMatch(JSON.stringify(status.json), /private failure|private timeout|invalid provider|synthetic-api-key-|synthetic-user-key-/);
   }
@@ -234,9 +236,9 @@ test("stale last-good readiness preserves failure category through backoff witho
     const initial = await call(handler, selected("/api/etoro/portfolio", "real"));
     assert.equal(initial.status, 200);
     failing = true; now += 11;
-    assert.equal((await call(handler, "/api/etoro/status")).json.profileReadiness.real, category);
+    assert.equal((await call(handler, "/api/etoro/profile-status?environment=real")).json.profileReadiness.real, category);
     const callCount = state.calls.length;
-    assert.equal((await call(handler, "/api/etoro/status")).json.profileReadiness.real, category);
+    assert.equal((await call(handler, "/api/etoro/profile-status?environment=real")).json.profileReadiness.real, category);
     const stale = await call(handler, selected("/api/etoro/portfolio", "real"));
     assert.equal(stale.json.cache.state, "stale");
     assert.deepEqual(stale.json.data, initial.json.data);
@@ -244,4 +246,29 @@ test("stale last-good readiness preserves failure category through backoff witho
     assert.equal(state.calls.length, callCount);
     assert.doesNotMatch(JSON.stringify(stale.json), /private failure|private timeout|provider-cache-failure/);
   }
+});
+
+test("readiness is isolated to one selection, including legacy startup with Real configured as default", async () => {
+  for (const route of ["/api/etoro/status", "/api/etoro/profile-status?environment=demo"]) {
+    const { handler, state } = harness({ defaultEnvironment: "real" });
+    const response = await call(handler, route);
+    assert.equal(response.status, 200);
+    assert.equal(response.json.credentialStatus.defaultEnvironment, "demo");
+    assert.deepEqual(response.json.profileReadiness, { demo: "ready", real: "unchecked" });
+    assert.ok(state.calls.some(({ endpoint }) => endpoint === "demoAggregatePortfolio"));
+    assert.ok(state.calls.every(({ environment }) => environment === "demo"));
+    const before = state.calls.length;
+    const portfolio = await call(handler, selected("/api/etoro/portfolio", "demo"));
+    assert.equal(portfolio.json.cache.state, "hit");
+    assert.equal(state.calls.length, before);
+  }
+  const { handler, state } = harness({ environments: ["real"], defaultEnvironment: "real" });
+  for (const suffix of ["", "?environment=demo&environment=real", "?environment=REAL", "?environment=demo&extra=1"]) {
+    assert.equal((await call(handler, "/api/etoro/profile-status" + suffix)).status, 400);
+  }
+  assert.equal((await call(handler, "/api/etoro/status?environment=real")).status, 400);
+  const unavailable = await call(handler, "/api/etoro/profile-status?environment=demo");
+  assert.equal(unavailable.json.credentialStatus.configured, false);
+  assert.deepEqual(unavailable.json.profileReadiness, { demo: "not-configured", real: "unchecked" });
+  assert.equal(state.calls.length, 0);
 });

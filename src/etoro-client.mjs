@@ -49,6 +49,14 @@ function breakdownPath(environment, params) {
   if (!Number.isInteger(params.cid) || params.cid <= 0) throw new EtoroApiError("Private account reference is unavailable", { code: "ETORO_INVALID_IDENTITY_RESPONSE" });
   return `/api/v2/trading/info/${environment === "demo" ? "demo/" : ""}instrument-breakdown?conversionMode=eToroApp&positionLevel=Normal&orderLevel=Normal&mirrorLevel=Details`;
 }
+// The display catalog can use stocksIndustryID instead of stocksIndustryId.
+// Never select a preferred spelling when both are present and disagree.
+function industryKey(item) {
+  if (!Object.hasOwn(item, "stocksIndustryId")) return catalogKey(item.stocksIndustryID);
+  if (Object.hasOwn(item, "stocksIndustryID") && item.stocksIndustryID !== item.stocksIndustryId) return null;
+  return catalogKey(item.stocksIndustryId);
+}
+
 function normalizePortfolioMetadata(payload, params) {
   if (!Array.isArray(payload?.instrumentDisplayDatas) || payload.instrumentDisplayDatas.length > 1000) throw new EtoroApiError("Instrument metadata response is invalid", { code: "ETORO_INVALID_INSTRUMENT_DISPLAY_RESPONSE" });
   const requested = new Set(validatedInstrumentIds(params.instrumentIds));
@@ -65,7 +73,7 @@ function normalizePortfolioMetadata(payload, params) {
       ambiguous: duplicate.has(instrumentId),
       instrumentId, symbol, displayName: safeDisplayText(item.instrumentDisplayName, symbol),
       typeKey: catalogKey(item.instrumentTypeID), exchangeKey: catalogKey(item.exchangeID),
-      industryKey: catalogKey(item.stocksIndustryId),
+      industryKey: industryKey(item),
     }] : [];
   }) };
 }

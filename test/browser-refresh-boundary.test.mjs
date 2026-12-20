@@ -44,11 +44,11 @@ class Document {
   querySelectorAll() { return []; }
 }
 
-async function refreshBoundary({ leverage, oversizedCoverage = false } = {}) {
+async function refreshBoundary({ leverage, oversizedCoverage = false, legacy = false } = {}) {
   const state = { failure: null, now: 1000, calls: 0, routes: [] };
   const handler = createRequestHandler({
     loadConfig: () => loadEtoroConfig({ env: {}, readFile: async () => JSON.stringify({
-      defaultEnvironment: "real", profiles: { real: { publicApiKey: "synthetic-api-key", userKey: "synthetic-user-key" } },
+      defaultEnvironment: "real", profiles: { demo: { publicApiKey: "synthetic-api-key", userKey: "synthetic-user-key" } },
     }) }),
     providerCache: createReadOnlyProviderCache({ ttlMs: 10, failureBackoffMs: 100, now: () => state.now }),
     fetchEndpoint: (name, options) => fetchReadOnlyEndpoint(name, { ...options, fetchImpl: async (url) => {
@@ -56,7 +56,7 @@ async function refreshBoundary({ leverage, oversizedCoverage = false } = {}) {
       if (state.failure === "timeout") throw new DOMException("synthetic private timeout", "AbortError");
       if (state.failure === "malformed") return new Response("invalid synthetic JSON", { status: 200 });
       if (state.failure) return new Response("synthetic private failure", { status: state.failure });
-      const raw = url.pathname === "/api/v1/me" ? { gcid: 1, realCid: 2, demoCid: 3, scopes: ["etoro-public:trade.real:read", "etoro-public:trade.demo:read"] }
+      const raw = url.pathname === "/api/v1/me" ? { gcid: 1, realCid: 3, demoCid: 2, scopes: ["etoro-public:trade.real:read", "etoro-public:trade.demo:read"] }
         : url.pathname.includes("aggregate-portfolio") ? syntheticAggregate()
         : url.pathname.includes("instrument-breakdown") ? syntheticBreakdown()
         : url.pathname.includes("instruments") ? { instrumentDisplayDatas: [{ instrumentID: 1, symbolFull: "AAA", instrumentDisplayName: "Synthetic A" }] }
@@ -68,6 +68,7 @@ async function refreshBoundary({ leverage, oversizedCoverage = false } = {}) {
   });
   const localFetch = async (url) => {
     state.routes.push(url);
+    if (legacy && url.startsWith("/api/etoro/profile-status?")) return new Response("Not found", { status: 404 });
     const output = { status: 0, body: "", writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
     await handler({ method: "GET", url, headers: { host: "localhost:4173", origin: "http://localhost:4173" } }, output);
     if (url.startsWith("/api/etoro/portfolio?")) state.portfolioData = JSON.parse(output.body).data;
@@ -81,9 +82,20 @@ async function refreshBoundary({ leverage, oversizedCoverage = false } = {}) {
   return { state, document, ...api };
 }
 
+test("legacy child prompts a restart without falling back to dual-profile probes", async () => {
+  const { state, document, refresh } = await refreshBoundary({ legacy: true });
+  await refresh();
+  assert.deepEqual(state.routes.filter(route => route.startsWith("/api/etoro/")), ["/api/etoro/profile-status?environment=demo"]);
+  assert.equal(state.calls, 0);
+  assert.match(document.getElementById("workspace-banner-detail").textContent, /Quit and reopen Yogi OS/);
+});
+
 test("oversized optional provider leverage becomes null through server and browser without losing known money", async () => {
   const { state, document, refresh } = await refreshBoundary({ leverage: 1e13 });
   await refresh();
+  assert.ok(state.routes.includes("/api/etoro/profile-status?environment=demo"));
+  assert.ok(state.routes.includes("/api/etoro/portfolio?environment=demo"));
+  assert.equal(state.routes.some(path => path.includes("environment=real") || path === "/api/etoro/status"), false);
   assert.equal(state.portfolioData.instruments[0].positions[0].leverage, null);
   assert.equal(state.portfolioData.equity, 1010);
   assert.equal(state.portfolioData.instruments[0].investedValue, 100);
@@ -109,12 +121,12 @@ test("actual refresh keeps same-profile last-good statistics stale with their fa
     const { state, document, refresh } = await refreshBoundary();
     await refresh();
     assert.equal(document.getElementById("mock-equity").textContent, "$1,010.00");
-    assert.match(document.getElementById("portfolio-stat-source").textContent, /Real snapshot.*provider normalized/);
+    assert.match(document.getElementById("portfolio-stat-source").textContent, /Demo snapshot.*provider normalized/);
     state.failure = failure; state.now += 11;
     await refresh();
     assert.equal(document.getElementById("portfolio-read-state").textContent, `Portfolio: ${description}`);
     assert.equal(document.getElementById("mock-equity").textContent, "$1,010.00");
-    assert.match(document.getElementById("portfolio-stat-source").textContent, /Real snapshot.*stale/);
+    assert.match(document.getElementById("portfolio-stat-source").textContent, /Demo snapshot.*stale/);
     assert.match(document.getElementById("portfolio-freshness").textContent, /stale; last-good/);
     assert.equal(document.getElementById("portfolio-omitted").textContent, "Omitted rows: 0 (retained stale snapshot)");
     assert.match(document.getElementById("portfolio-partial").textContent, /Retained stale coverage: 0 incomplete aggregate rows; 0 omitted.*Current provider read failed/);

@@ -153,10 +153,10 @@ function renderPresentationStatus(now = Date.now()) {
     const seconds = Math.max(0, Math.floor((now - Date.parse(view.cache.cachedAt)) / 1000));
     summaries.push(seconds < 60 ? "Fetched less than a minute ago." : seconds < 3600 ? `Fetched ${Math.floor(seconds / 60)} minute${seconds < 120 ? "" : "s"} ago.` : `Fetched ${Math.floor(seconds / 3600)} hour${seconds < 7200 ? "" : "s"} ago.`);
   }
-  if (view && (view.omittedRowCount || view.incompleteRowCount)) summaries.push(`${view.incompleteRowCount} incomplete holding rows; ${view.omittedRowCount} omitted.`);
-  if (view?.coverage?.copyHoldingsStatus === "incomplete" || view?.coverage?.manualHoldingsStatus === "incomplete") summaries.push("Some holdings coverage is unknown.");
-  if (view?.coverage?.metadataStatus !== undefined && view.coverage.metadataStatus !== "available") summaries.push("Some asset identities are unverified.");
-  if (view?.fieldReasons?.providerUpdatedAt) summaries.push("The source clock is unverified.");
+  if (view && (view.omittedRowCount || view.incompleteRowCount)) summaries.push(`${view.incompleteRowCount} incomplete · ${view.omittedRowCount} omitted.`);
+  if (view?.coverage?.copyHoldingsStatus === "incomplete" || view?.coverage?.manualHoldingsStatus === "incomplete") summaries.push("Holdings may be missing.");
+  if (view?.coverage?.metadataStatus !== undefined && view.coverage.metadataStatus !== "available") summaries.push("Unverified listings.");
+  if (view?.fieldReasons?.providerUpdatedAt) summaries.push("Source time unverified.");
   const fxUnavailable = view && displayCurrency && displayCurrency !== (view.accountCurrency ?? view.currency) && (!fxCurrent(now) || !fxSnapshot?.rates[displayCurrency] || !fxSnapshot?.rates[view.accountCurrency ?? view.currency]);
   if (fxUnavailable) summaries.push("FX is unavailable or out of date; converted amounts are hidden.");
   let title, detail, action = "Refresh data", tone = "warn";
@@ -169,6 +169,7 @@ function renderPresentationStatus(now = Date.now()) {
     tone = "neutral";
   } else if (failure && failure !== "checking") {
     const messages = {
+      "server update required": ["Restart the dashboard", "Quit and reopen Yogi OS, or restart the standalone server, to enable single-profile checks."],
       "authentication rejected": ["Connection not authorized", "Check account permissions and server-side credentials in connection details."],
       "unauthorized-or-expired": ["Connection not authorized", "Check account permissions and server-side credentials in connection details."],
       "wrong-environment": ["Connection does not match this account", "Check the selected Real/Demo connection details."],
@@ -186,17 +187,17 @@ function renderPresentationStatus(now = Date.now()) {
   } else if (state === "stale") { title = "Showing a retained snapshot"; detail = "Values are stale. Refresh data for a new read."; }
   else if (state === "expired") { title = "This snapshot is out of date"; detail = "Values keep their original timestamp. Refresh data to update them."; }
   else if (fxUnavailable) { title = "Currency conversion unavailable"; detail = "Refresh data for reference rates, or use the account currency."; }
-  else if (state === "partial") { title = "Some data is incomplete"; detail = "Available fields remain usable. Open a holding for plain missing-field reasons."; }
-  else if (state === "current") { title = "Snapshot available"; detail = "Read-only account values. Reference conversions are indicative."; tone = "ok"; action = "System health"; }
+  else if (state === "partial") { title = "Partial coverage"; detail = ""; }
+  else if (state === "current") { title = "Snapshot available"; detail = ""; tone = "ok"; action = "System health"; }
   else { title = "Checking your connection"; detail = "Waiting for read-only account data."; tone = "neutral"; action = "Connection details"; }
   const announcement = (id, value) => { const node = document.getElementById(id); if (node && node.textContent !== value) node.textContent = value; };
   announcement("workspace-banner-title", `Portfolio data · ${title}`);
-  announcement("workspace-banner-detail", [detail, ...summaries].join(" "));
+  announcement("workspace-banner-detail", [detail, ...summaries].filter(Boolean).join(" "));
   announcement("portfolio-visible-coverage", view ? `${view.instrumentCount} holding rows · ${view.incompleteRowCount} incomplete · ${view.omittedRowCount} omitted${state === "stale" || state === "expired" ? ` · ${state}` : ""}${summaries.filter((part) => /unknown|unverified/.test(part)).length ? " · Some coverage is unverified" : ""}` : "Holding coverage unavailable");
   const banner = document.getElementById("workspace-banner");
   if (banner) { banner.dataset.state = state; banner.dataset.failure = state === "pending" ? "none" : failure ?? "none"; banner.dataset.previousFailure = state === "pending" ? failure ?? "none" : "none"; banner.dataset.tone = tone; }
   const button = document.getElementById("workspace-banner-action");
-  if (button) { button.textContent = action; button.dataset.action = action === "Refresh data" ? "refresh" : "health"; button.disabled = state === "pending" && action === "Refresh data"; }
+  if (button) { button.hidden = action !== "Connection details"; button.textContent = action; button.dataset.action = action === "Refresh data" ? "refresh" : "health"; button.disabled = state === "pending" && action === "Refresh data"; }
   renderHealthDiagnostics();
 }
 
@@ -328,6 +329,12 @@ function syncIntelligence(now = Date.now()) {
     view: record.view,
     state: freshnessState(record, now),
     preferred: preferredDisplayCurrency,
+    inspect: (item, invoker) => {
+      const entry = tableRows.portfolio.find(candidate => candidate.item === item);
+      if (!entry) return;
+      selectPortfolioInstrument(entry.row);
+      openPresentationDialog("portfolio-inspector", invoker, { loadChart: false });
+    },
     fx: fxCurrent(now) ? fxSnapshot : null,
   });
 }
@@ -478,15 +485,17 @@ function accountMoney(value, signed = false) {
 function renderCurrencyControls() {
   const account = investmentFreshness.portfolio.view?.accountCurrency ?? investmentFreshness.portfolio.view?.currency ?? null;
   const control = document.getElementById("portfolio-display-currency");
-  const currencies = [...new Set([...(account ? [account] : ["USD"]), ...(fxSnapshot ? Object.keys(fxSnapshot.rates).sort() : []), ...(preferredDisplayCurrency ? [preferredDisplayCurrency] : [])])];
-  displayCurrency = preferredDisplayCurrency ?? account;
+  const currencies = [...new Set([...(account ? [account] : ["USD"]), ...(fxSnapshot ? Object.keys(fxSnapshot.rates).filter(code => code !== "GBX").sort() : []), ...(preferredDisplayCurrency ? [preferredDisplayCurrency] : [])])];
+  const canShowAud = account && fxCurrent() && fxSnapshot.rates[account] && fxSnapshot.rates.AUD;
+  displayCurrency = preferredDisplayCurrency ?? (canShowAud ? "AUD" : account);
   if (control) {
-    control.replaceChildren(...(!displayCurrency ? [(() => { const option = document.createElement("option"); option.value = ""; option.textContent = "Awaiting account currency"; return option; })()] : []), ...currencies.map((currency) => { const option = document.createElement("option"); option.value = currency; option.textContent = `${currency}${currency === account ? " (account)" : ""}`; return option; }));
+    control.replaceChildren(...(!displayCurrency ? [(() => { const option = document.createElement("option"); option.value = ""; option.textContent = "Pending"; return option; })()] : []), ...currencies.map((currency) => { const option = document.createElement("option"); option.value = currency; option.textContent = currency; return option; }));
     control.value = displayCurrency ?? "";
   }
   const converted = account && displayCurrency !== account;
   const unavailable = converted && (!fxCurrent() || !fxSnapshot.rates[account] || !fxSnapshot.rates[displayCurrency]);
-  text("portfolio-fx-basis", `Account ${account ?? "unavailable"} · Display ${displayCurrency ?? "unavailable"}${!converted ? " · no conversion" : unavailable ? " · FX unavailable; converted amounts hidden" : " · indicative ECB reference, no fees"}${fxSnapshot ? ` · rate date ${fxSnapshot.rateDate} · FX ${fxFailed ? "failed refresh" : fxCurrent() ? "current" : "stale"}` : " · FX unavailable"}`);
+  const fallback = account && !preferredDisplayCurrency && account !== "AUD" && !canShowAud;
+  text("portfolio-fx-basis", `${fallback ? "AUD conversion unavailable · " : ""}Account ${account ?? "unavailable"} · Display ${displayCurrency ?? "unavailable"}${!converted ? " · no conversion" : unavailable ? " · FX unavailable; converted amounts hidden" : " · Indicative ECB"}${fxSnapshot ? ` · ${fxSnapshot.rateDate} · FX ${fxFailed ? "failed refresh" : fxCurrent() ? "current" : "stale"}` : " · FX unavailable"}`);
 }
 
 function renderPortfolioMoney() {
@@ -494,7 +503,10 @@ function renderPortfolioMoney() {
   renderCurrencyControls();
   renderAccountReasons();
   if (!view) return;
-  for (const [id, key, signed] of [["mock-equity", "equity", false], ["cash-buffer", "availableCash", false], ["exposure", "usedMargin", false], ["unrealized-pnl", "unrealizedPnl", true]]) text(id, accountMoney(view[key] ?? null, signed));
+  for (const [id, key, signed] of [["mock-equity", "equity", false], ["cash-buffer", "availableCash", false], ["exposure", "usedMargin", false], ["unrealized-pnl", "unrealizedPnl", true]]) {
+    // Wrap between the ISO code and amount, never inside the cents.
+    text(id, accountMoney(view[key] ?? null, signed).replace("\u00a0", " "));
+  }
   for (const { row, item } of tableRows.portfolio) {
     for (const [index, key, signed] of [[1, "investedValue", false], [2, "netValue", false], [3, "unrealizedPnl", true]]) setPortfolioField(row.children[index], item[key], accountMoney(item[key], signed), portfolioFieldLabels[key], item.fieldReasons?.[key]);
   }
@@ -520,7 +532,7 @@ async function refreshFx() {
 }
 
 function selectDisplayCurrency(currency) {
-  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return;
+  if (typeof currency !== "string" || currency === "GBX" || !/^[A-Z]{3}$/.test(currency)) return;
   displayCurrency = currency; preferredDisplayCurrency = currency;
   // Persist only a currency code; never persist holdings, balances or profile data.
   try { globalThis.localStorage?.setItem("etoro-display-currency", currency); } catch { /* Local preference is optional. */ }
@@ -542,6 +554,9 @@ function renderPortfolioInspector() {
   const item = tableRows.portfolio.find(({ item }) => portfolioRowKey(item) === selectedPortfolioKey)?.item;
   const native = (value) => `${price(value)}${value !== null ? item?.assetCurrency ? ` ${item.assetCurrency}` : " · denomination unverified" : ""}`;
   text("portfolio-selected-title", item ? `${item.fieldReasons?.symbol ? "Unresolved instrument" : item.symbol} · ${item.displayName}` : "Select a live holding");
+  const quote = item && globalThis.PortfolioSimulator?.quote?.(investmentFreshness.portfolio.view, item);
+  text("portfolio-quote-status", quote?.label ?? "Quote timing unavailable");
+  text("portfolio-exposure-unit", displayCurrency ? `(${displayCurrency})` : "");
   text("portfolio-selected-scope", item ? labelize(item.scope ?? "direct") : "Read only");
   for (const [id, key, formatted] of [["portfolio-selected-price", "currentPrice", item ? native(item.currentPrice) : "Unavailable"], ["portfolio-selected-opening", "averageOpenPrice", item ? native(item.averageOpenPrice) : "Unavailable"], ["portfolio-selected-units", "units", quantity(item?.units)], ["portfolio-selected-contracts", "netContracts", quantity(item?.netContracts)], ["portfolio-selected-positions", "positionCount", String(item?.positionCount)], ["portfolio-selected-currency", "assetCurrency", item?.assetCurrency], ["portfolio-selected-exposure", "currentExposure", accountMoney(item?.currentExposure)]]) setPortfolioField(document.getElementById(id), item?.[key], formatted, portfolioFieldLabels[key], item?.fieldReasons?.[key]);
   text("portfolio-selected-opening-source", item?.fieldSources?.averageOpenPrice ? "Opening rate follows the provider’s direction-aware long-minus-short calculation." : "Opening-rate source could not be verified.");
@@ -619,6 +634,9 @@ async function getJson(path, options = {}) {
     headers: { accept: "application/json" },
     ...options,
   });
+  if (response.status === 404 && path.startsWith("/api/etoro/profile-status?")) {
+    throw Object.assign(new Error("Dashboard server update required"), { code: "PROFILE_STATUS_UNSUPPORTED" });
+  }
   const payload = await response.json();
 
   if (!response.ok || !payload.ok) {
@@ -665,6 +683,7 @@ async function getProfileJson(path, environment = selectedPortfolioEnvironment) 
 function readFailureState(error) {
   const code = error?.payload?.error?.code ?? error?.code ?? "";
   const status = error?.payload?.error?.status ?? error?.status;
+  if (code === "PROFILE_STATUS_UNSUPPORTED") return "server update required";
   if (code === "ETORO_PROFILE_NOT_CONFIGURED" || code === "ETORO_CREDENTIALS_MISSING") return "not configured";
   if (status === 401 || status === 403) return "authentication rejected";
   if (status === 429) return "provider rate-limited";
@@ -711,7 +730,7 @@ async function sendJsonWithMethod(method, path, body, extraHeaders = {}) {
 
 function renderStatus(payload) {
   const status = payload.credentialStatus;
-  const defaultEnvironment = selectedPortfolioEnvironment ?? (status?.defaultEnvironment === "demo" ? "demo" : "real");
+  const defaultEnvironment = selectedPortfolioEnvironment ?? "demo";
   const readiness = payload.profileReadiness ?? {};
   const activeState = readiness[defaultEnvironment] ?? status?.profiles?.[defaultEnvironment]?.state ?? "not-configured";
   const configured = activeState === "ready";
@@ -736,7 +755,7 @@ function renderStatus(payload) {
   text("portfolio-environment-label", "Profile readiness");
   text(
     "portfolio-environment-detail",
-    `Real ${labelize(readiness.real ?? "not-configured")} · Demo ${labelize(readiness.demo ?? "not-configured")}`,
+    `Real ${labelize(readiness.real ?? "unchecked")} · Demo ${labelize(readiness.demo ?? "unchecked")}`,
   );
   renderPresentationStatus();
 }
@@ -1023,6 +1042,7 @@ function renderProviderPortfolio(payload) {
     for (const [key, signed] of [["investedValue", false], ["netValue", false], ["unrealizedPnl", true]]) setPortfolioField(appendPortfolioCell(row, "", signed ? signedClass(signedMoney(instrument[key])) : undefined), instrument[key], accountMoney(instrument[key], signed), portfolioFieldLabels[key], instrument.fieldReasons?.[key]);
     setPortfolioField(appendPortfolioCell(row, "", signedClass(signedPercent(instrument.unrealizedPnlPercent))), instrument.unrealizedPnlPercent, signedPercent(instrument.unrealizedPnlPercent), portfolioFieldLabels.unrealizedPnlPercent, instrument.fieldReasons?.unrealizedPnlPercent);
     appendPortfolioCell(row, instrument.completeness === "complete" ? "Complete" : "Partial · inspect", instrument.completeness === "complete" ? "good-text" : "warn-text");
+    for (const [i, name] of ["Asset", "Margin", "Liquidation", "P/L", "P/L %", "Coverage"].entries()) row.children[i].dataset.label = name;
     bindPortfolioRow(row);
     tableRows.portfolio.push({ row, item: instrument });
     body.append(row);
@@ -1306,6 +1326,7 @@ function renderProviderWatchlist(payload, { refreshChart = true } = {}) {
     freshnessCell.append(freshness);
     row.append(freshnessCell);
     appendWatchlistCell(row, item.rateStatus === "available" ? "Provider normalized" : "Partial provider read");
+    for (const [i, name] of ["Symbol", "Name", "Price", "Period", "Quote time", "Source"].entries()) row.children[i].dataset.label = name;
     bindWatchlistRow(row);
     tableRows.watchlist.push({ row, item });
     body.append(row);
@@ -2391,6 +2412,8 @@ function activateTab(targetId) {
 }
 
 async function refreshEtoro() {
+  // A configured default must never opt a new browser session into Real.
+  selectedPortfolioEnvironment ??= "demo";
   const sequence = ++etoroRefreshRequestSequence;
   void refreshFx();
   investmentFreshness.portfolio.pending = true;
@@ -2403,10 +2426,10 @@ async function refreshEtoro() {
 
   try {
     await getJson("/api/health");
-    const status = await getJson("/api/etoro/status");
     if (sequence !== etoroRefreshRequestSequence) return;
-    selectedPortfolioEnvironment ??= status.credentialStatus?.defaultEnvironment === "demo" ? "demo" : "real";
     const environment = selectedPortfolioEnvironment;
+    const status = await getProfileJson("/api/etoro/profile-status", environment);
+    if (sequence !== etoroRefreshRequestSequence || environment !== selectedPortfolioEnvironment) return;
     renderStatus(status);
     text("workspace-profile", `${labelize(environment)} · Read only`);
     const selectedState = status.profileReadiness?.[environment] ?? "not-configured";
@@ -2500,13 +2523,22 @@ function collectBotConfig() {
   };
 }
 
-document.getElementById("portfolio-intelligence")?.addEventListener("toggle", () => syncIntelligence());
+globalThis.loadHoldingHistory = async (row, period) => {
+  const view = investmentFreshness.portfolio.view;
+  const environment = selectedPortfolioEnvironment;
+  if (!view?.instruments.includes(row) || view.environment !== environment || row.fieldReasons?.symbol ||
+      !["24h", "1w", "1m", "1y", "5y", "max"].includes(period)) throw new Error("History unavailable");
+  const path = `/api/etoro/market/chart?symbol=${encodeURIComponent(row.symbol)}&period=${encodeURIComponent(period)}`;
+  const payload = await getProfileJson(path, environment);
+  if (view !== investmentFreshness.portfolio.view || environment !== selectedPortfolioEnvironment) throw new Error("Snapshot replaced");
+  return normalizeMarketChartPayload(payload, row.symbol, period, environment);
+};
+
 for (const page of ["research", "simulator"]) {
   document.getElementById(`intelligence-${page}-open`)?.addEventListener("click", () => {
     const row = investmentFreshness.portfolio.view?.instruments.find((item) => portfolioRowKey(item) === selectedPortfolioKey);
     if (!row || !globalThis.PortfolioIntelligence) return;
     closePresentationDialog("portfolio-inspector", { restoreFocus: false });
-    document.getElementById("portfolio-intelligence").open = true;
     syncIntelligence();
     globalThis.PortfolioIntelligence.open(page, row);
   });
@@ -2618,7 +2650,7 @@ document.querySelectorAll("[data-tab-target]").forEach((button, index, buttons) 
 });
 renderAudit("Dashboard session started", "Read-only investments; account execution disabled");
 setInterval(() => { applyInvestmentFreshness(); applyOperationsFreshness(); applyFxFreshness(); }, 1000);
-try { const saved = globalThis.localStorage?.getItem("etoro-display-currency"); if (/^[A-Z]{3}$/.test(saved)) preferredDisplayCurrency = saved; } catch { /* Optional preference unavailable. */ }
+try { const saved = globalThis.localStorage?.getItem("etoro-display-currency"); if (saved !== "GBX" && /^[A-Z]{3}$/.test(saved)) preferredDisplayCurrency = saved; } catch { /* Optional preference unavailable. */ }
 
 updatePortfolioPeriod("24h");
 updateWatchlistPeriod("24h");

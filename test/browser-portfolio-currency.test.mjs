@@ -46,10 +46,10 @@ test("one FX snapshot converts all account money with cross-rate direction, leav
   const { api, document } = await workspace(async (url) => { if (url === "/api/fx/reference") { calls++; return response(snapshot()); } throw new Error("No provider calls"); });
   api.renderProviderPortfolio(dto()); await api.refreshFx(); api.selectDisplayCurrency("AUD");
   assert.equal(calls, 1);
-  assert.equal(document.getElementById("mock-equity").textContent, "AUD 1,616.00");
-  assert.equal(document.getElementById("cash-buffer").textContent, "AUD 1,440.00");
-  assert.equal(document.getElementById("exposure").textContent, "AUD 160.00");
-  assert.equal(document.getElementById("unrealized-pnl").textContent, "+AUD 16.00");
+  assert.equal(document.getElementById("mock-equity").textContent, "AUD 1,616.00");
+  assert.equal(document.getElementById("cash-buffer").textContent, "AUD 1,440.00");
+  assert.equal(document.getElementById("exposure").textContent, "AUD 160.00");
+  assert.equal(document.getElementById("unrealized-pnl").textContent, "+AUD 16.00");
   const row = document.getElementById("portfolio-table-body").children[0];
   assert.equal(row.children[1].textContent, "AUD 160.00");
   assert.equal(row.children[2].textContent, "AUD 176.00");
@@ -57,8 +57,8 @@ test("one FX snapshot converts all account money with cross-rate direction, leav
   assert.equal(document.getElementById("portfolio-selected-price").textContent, "110 USD");
   assert.equal(document.getElementById("portfolio-selected-units").textContent, "1");
   assert.match(document.getElementById("portfolio-stat-largest").textContent, /AUD 160\.00/);
-  api.selectDisplayCurrency("JPY"); assert.equal(document.getElementById("exposure").textContent, "JPY 16,000");
-  api.selectDisplayCurrency("EUR"); assert.equal(document.getElementById("exposure").textContent, "EUR 80.00");
+  api.selectDisplayCurrency("JPY"); assert.equal(document.getElementById("exposure").textContent, "JPY 16,000");
+  api.selectDisplayCurrency("EUR"); assert.equal(document.getElementById("exposure").textContent, "EUR 80.00");
   assert.equal(calls, 1, "currency selections are entirely local");
 });
 
@@ -101,7 +101,7 @@ test("valid reference rates with out-of-range conversion use compact range reaso
 test("publication ageing invalidates conversions without polling and preserves Friday rates over the weekend and TARGET holidays", async () => {
   let calls = 0; const { api, document, clock } = await workspace(async () => { calls++; return response(snapshot()); });
   api.renderProviderPortfolio(dto()); await api.refreshFx(); api.selectDisplayCurrency("AUD");
-  api.applyFxFreshness(); assert.equal(document.getElementById("exposure").textContent, "AUD 160.00");
+  api.applyFxFreshness(); assert.equal(document.getElementById("exposure").textContent, "AUD 160.00");
   clock.now = Date.parse("2026-10-05T15:00:00.000Z"); api.applyFxFreshness();
   assert.equal(document.getElementById("exposure").textContent, "Unavailable (FX)"); assert.equal(calls, 1);
   for (const instant of ["2026-10-04T14:00:00Z", "2026-10-05T14:29:00Z", "2026-10-05T14:30:00Z", "2026-04-03T17:00:00Z", "2026-04-06T17:00:00Z", "2027-01-01T17:00:00Z"]) assert.equal(api.fxPublicationDate(Date.parse(instant)), expectedRateDate(Date.parse(instant)));
@@ -113,7 +113,7 @@ test("FX pending calls coalesce and late completion uses the latest currency and
   api.renderProviderPortfolio(dto()); const first = api.refreshFx(), second = api.refreshFx();
   api.selectDisplayCurrency("AUD"); api.clearPortfolioBoundState(); api.renderProviderPortfolio(dto({ environment: "demo", aggregate: syntheticAggregate({ accountTotals: { accountAvailableCash: 50, accountTotalUsedMargin: 0, accountCurrentPnl: 0, accountTotalValue: 50, accountBalance: 50, accountFrozenCash: 0 } }) }));
   api.selectDisplayCurrency("EUR"); complete(response(snapshot())); await Promise.all([first, second]);
-  assert.equal(calls, 1); assert.equal(document.getElementById("mock-equity").textContent, "EUR 40.00");
+  assert.equal(calls, 1); assert.equal(document.getElementById("mock-equity").textContent, "EUR 40.00");
   assert.match(document.getElementById("portfolio-stat-source").textContent, /Demo snapshot/);
 });
 
@@ -167,7 +167,7 @@ test("default currency follows the documented account for either FX/account arri
     const aggregate = syntheticAggregate({ accountCurrency: "AUD" });
     api.renderProviderPortfolio(dto({ aggregate, breakdown: null }));
     if (!fxFirst) await api.refreshFx();
-    assert.equal(document.getElementById("portfolio-display-currency").value, "AUD"); assert.equal(document.getElementById("mock-equity").textContent, "AUD 1,010.00");
+    assert.equal(document.getElementById("portfolio-display-currency").value, "AUD"); assert.equal(document.getElementById("mock-equity").textContent, "AUD 1,010.00");
     api.selectDisplayCurrency("USD"); assert.equal(document.getElementById("mock-equity").textContent, "$631.25");
     api.clearPortfolioBoundState(); api.renderProviderPortfolio(dto({ aggregate: syntheticAggregate({ accountCurrency: "NZD" }), breakdown: null, environment: "demo" }));
     assert.equal(document.getElementById("portfolio-display-currency").value, "USD");
@@ -189,7 +189,7 @@ test("a fresh current-day publication remains accepted during the ECB publicatio
   const body = snapshot(); body.data.rateDate = "2026-10-05"; body.data.receivedAt = "2026-10-05T14:05:00.000Z";
   const { api, document, clock } = await workspace(async () => response(body)); clock.now = Date.parse("2026-10-05T14:10:00Z");
   api.renderProviderPortfolio(dto()); await api.refreshFx(); api.selectDisplayCurrency("AUD");
-  assert.equal(document.getElementById("exposure").textContent, "AUD 160.00");
+  assert.equal(document.getElementById("exposure").textContent, "AUD 160.00");
 });
 
 test("refresh restores scoped copy selection and keyboard focus when direct and copy share a symbol", async () => {

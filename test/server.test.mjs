@@ -171,7 +171,9 @@ test("server exposes only internal API routes and no execution routes", () => {
     "/api/health",
     "/api/fx/reference",
     "/api/research/crypto-history",
+    "/api/research/annual-facts",
     "/api/etoro/status",
+    "/api/etoro/profile-status",
     "/api/etoro/identity",
     "/api/etoro/demo/pnl",
     "/api/etoro/demo/portfolio",
@@ -239,7 +241,7 @@ test("status readiness shares a Real snapshot with portfolio and reports Demo no
       return { data: { positionCount: 0, instrumentCount: 0, omittedPositionCount: 0, incompleteValuePositionCount: 0, providerUpdatedAt: null, instruments: [] }, provider: {} };
     },
   });
-  const status = await callHandler(handler, { url: "/api/etoro/status" });
+  const status = await callHandler(handler, { url: "/api/etoro/profile-status?environment=real" });
   const portfolio = await callHandler(handler, { url: "/api/etoro/portfolio?environment=real" });
   assert.equal(status.json.profileReadiness.real, "ready");
   assert.equal(status.json.profileReadiness.demo, "not-configured");
@@ -510,9 +512,9 @@ test("portfolio view keeps capability limits in details and financial status red
 
   assert.equal(response.status, 200);
   assert.match(response.text, /Historical account performance, news, dividends and expected income are not supplied/);
-  assert.match(response.text, /Portfolio statistics/);
+  assert.match(response.text, /Account statistics · cash and margin/);
   assert.match(response.text, /Cash \/ equity/);
-  assert.match(response.text, /Largest displayed holding by invested capital/);
+  assert.match(response.text, /Largest displayed holding by margin/);
   assert.match(response.text, /<dialog[^>]+id="system-health"/);
   assert.match(response.text, /Technical field reasons and sources/);
   assert.match(response.text, /No write actions|No writes|No orders|Read only/);
@@ -2286,5 +2288,23 @@ test("server-side modules are not served as static browser assets", async () => 
     const response = await callHandler(createRequestHandler(), { url });
     assert.equal(response.status, 404, url);
     assert.equal(response.json.error.code, "NOT_FOUND", url);
+  }
+});
+
+test("fixed public research routes reject account inputs and stay offline with Yogi OS offline adapters", async () => {
+  for (const route of ["/api/research/annual-facts", "/api/research/crypto-history"]) {
+    let reads = 0;
+    const fetchPublic = async (...args) => { reads++; assert.equal(args.length, 0); return { synthetic: true }; };
+    const options = { fetchAnnualFacts: fetchPublic, fetchCryptoHistory: fetchPublic, loadConfig: () => assert.fail("account config") };
+    const handler = createRequestHandler(options);
+    const offline = createRequestHandler({ ...options, loadConfig: loadOfflineEtoroConfig, fetchEndpoint: denyOfflineProviderFetch });
+    assert.equal((await callHandler(offline, { url: route })).status, 503);
+    assert.equal((await callHandler(handler, { url: route + "?symbol=AAA" })).status, 400);
+    assert.equal((await callHandler(handler, { url: route, headers: { "content-length": "1" } })).status, 400);
+    assert.equal((await callHandler(handler, { url: route, headers: { origin: "https://external.invalid" } })).status, 403);
+    assert.equal((await callHandler(handler, { url: route, method: "POST" })).status, 405);
+    assert.equal(reads, 0);
+    assert.deepEqual((await callHandler(handler, { url: route })).json, { ok: true, data: { synthetic: true } });
+    assert.equal(reads, 1);
   }
 });

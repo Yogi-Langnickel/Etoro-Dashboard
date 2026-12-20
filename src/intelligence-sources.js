@@ -70,6 +70,60 @@
     }
   ];
 
+  // FY25 issuer releases supplement the annual library. Periods below are
+  // those printed in the release, with the corresponding filing for identity.
+  const annual = { assetClass: "Equity", geography: "United States", period: "2025-12-31", previous: "2024-12-31", issuerRelease: true };
+  const releases = [
+    {
+      ...annual, symbol: "AMD", sector: "Technology", sic: "3674", name: "Advanced Micro Devices", exchange: "Nasdaq", cik: 2488,
+      period: "2025-12-27", previous: "2024-12-28", asOf: "2026-02-03", filed: "2026-02-04",
+      filing: edgar + "2488/000000248826000018/amd-20251227.htm",
+      release: "https://ir.amd.com/news-events/press-releases/detail/1276/amd-reports-fourth-quarter-and-full-year-2025-financial-results",
+      current: { revenue: 34639, operating: 3694, net: 4335, eps: 2.65 },
+      prior: { revenue: 25785, operating: 1900, net: 1641, eps: 1 },
+      summary: "AMD sells processors and accelerators. Its data centre segment generated USD 16.6bn in 2025, up 32%.",
+      result: "US export controls led to about USD 440m in net inventory and related charges for the year.",
+      thesis: "Demand for server processors and accelerators could spread development costs across more units.",
+      risk: "Export restrictions can narrow the addressable market and strand inventory.",
+      test: "Check data centre sales and operating margin after the next product launches. Growth without improving margins weakens the scale hypothesis."
+    },
+    {
+      ...annual, symbol: "ANET", sector: "Technology", sic: "3576", name: "Arista Networks", exchange: "NYSE", cik: 1596532,
+      asOf: "2026-02-12", filed: "2026-02-17", filing: edgar + "1596532/000159653226000013/anet-20251231.htm",
+      release: "https://investors.arista.com/Communications/Press-Releases-and-Events/Press-Release-Detail/2026/Arista-Networks-Inc--Reports-Fourth-Quarter-and-Year-End-2025-Financial-Results/default.aspx",
+      current: { revenue: 9005.7, operating: 3856.1, net: 3511.4, eps: 2.75, assets: 19448.6, liabilities: 7078.1, currentAssets: 16387, currentLiabilities: 5376.5 },
+      prior: { revenue: 7003.1, operating: 2944.6, net: 2852.1, eps: 2.23, assets: 14043.9, liabilities: 4049.1, currentAssets: 11910.9, currentLiabilities: 2732.2 },
+      summary: "Arista supplies networking products and services for data centres and enterprise networks. Service revenue reached USD 1.43bn in 2025.",
+      result: "Reported gross margin held at 64.1% across both years as revenue grew.",
+      thesis: "Larger networks could support recurring service demand alongside equipment sales.",
+      risk: "A limited number of large buyers can change their spending plans abruptly.",
+      test: "Watch service revenue after the next equipment cycle. A sustained decline despite product growth would weaken the recurring demand case."
+    },
+    {
+      ...annual, symbol: "LLY", sector: "Health care", sic: "2834", name: "Eli Lilly and Company", exchange: "NYSE", cik: 59478,
+      asOf: "2026-02-04", filed: "2026-02-12", filing: edgar + "59478/000005947826000013/lly-20251231.htm",
+      release: "https://investor.lilly.com/news-releases/news-release-details/lilly-reports-fourth-quarter-2025-financial-results-and-provides",
+      current: { revenue: 65179, net: 20640 }, prior: { revenue: 45043, net: 10590 },
+      summary: "Lilly develops and sells medicines. Mounjaro and Zepbound drove higher sales volumes in the December 2025 quarter.",
+      result: "Lilly attributed 46 percentage points of quarterly revenue growth to volume and a 5-point drag to lower realised prices.",
+      thesis: "More manufacturing capacity could help serve additional patients.",
+      risk: "Lower realised prices could absorb the benefit of selling more doses.",
+      test: "At the next product and capacity updates, compare volume and price effects. Slowing volumes alongside falling net margin would weaken the case."
+    },
+    ...["GOOG", "GOOGL"].map(symbol => ({
+      ...annual, symbol, sector: "Communication services", sic: "7370", name: "Alphabet", exchange: "Nasdaq", cik: 1652044,
+      asOf: "2026-02-04", filed: "2026-02-05", filing: edgar + "1652044/000165204426000018/goog-20251231.htm",
+      release: "https://s206.q4cdn.com/479360582/files/doc_financials/2025/q4/2025q4-alphabet-earnings-release.pdf",
+      current: { revenue: 402836, operating: 129039, net: 132170, eps: 10.81, shares: 12230 },
+      prior: { revenue: 350018, operating: 112390, net: 100118, eps: 8.04, shares: 12447 },
+      summary: "Alphabet earns advertising and cloud revenue. Google advertising supplied USD 82.3bn in the December 2025 quarter.",
+      result: "Quarterly Google Cloud operating income rose from USD 2.09bn to USD 5.31bn year on year. Both listed share classes refer to the same issuer.",
+      thesis: "Profitable cloud expansion could diversify the sources of operating earnings.",
+      risk: "Advertising weakness or rising infrastructure costs could outweigh that contribution.",
+      test: "Review cloud profit and advertising revenue together. Sustained advertising declines larger than cloud gains would challenge diversification."
+    }))
+  ];
+
   // Matched common stocks only. These named positions are a subset of each disclosure.
   const base = { assetClass: "ETF", exchange: "NYSE Arca", asOf: "2026-09-30", geography: "United States", benchmark: "S&P 500", distributions: "Quarterly", segment: "US large companies" };
   const funds = [
@@ -92,6 +146,15 @@
       weights: { NVDA: 8.33, AAPL: 7.35, MSFT: 5.76, MU: 5.02, AMD: 4.17, AMZN: 4.07, META: 3.26, GOOGL: 3.05, GOOG: 2.85, TSLA: 2.82 },
       url: "https://www.invesco.com/us-rest/contentdetail?contentId=841e411c-a1eb-4541-8cb8-0fa603abea81&dnsName=us", profile: "https://www.invesco.com/qqq-etf/en/about.html" }
   ];
+  const bullion = {
+    symbol: "GLD", name: "SPDR Gold Shares", exchange: "NYSE Arca", assetClass: "ETF", asOf: "2026-09-30",
+    bullion: true, fee: 0.40, nav: 8.74, index: 9.18,
+    url: "https://www.ssga.com/library-content/products/factsheets/etfs/us/factsheet-us-en-gld.pdf",
+    summary: "The trust seeks to reflect gold bullion prices after expenses. It does not track a basket of companies.",
+    thesis: "Exposure to bullion could diversify company-specific earnings risks.",
+    risk: "Gold prices can fall and ongoing fees reduce the value tracked by each share.",
+    test: "Compare NAV returns with the LBMA Gold Price PM. A persistent gap beyond costs would weaken the tracking premise."
+  };
   const tokens = [
     {
       symbol: "BTC", name: "Bitcoin", trust: "iShares Bitcoin Trust ETF (IBIT)",
@@ -115,5 +178,5 @@
       test: "After protocol changes, compare usage, fee burn and issuance. Sustained activity without ETH demand would weaken the value capture thesis."
     }
   ].map(token => ({ ...token, assetClass: "Crypto", asOf: "2026-09-30" }));
-  globalThis.PortfolioSources = Object.freeze({ checked, equities, funds, tokens });
+  globalThis.PortfolioSources = Object.freeze({ checked, equities, releases, funds, bullion, tokens });
 })();

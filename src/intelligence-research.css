@@ -31,3 +31,28 @@
 .research-brief :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .research-library { margin-top: 1rem; border-top: 1px solid var(--line); }
 .research-library select { display: block; max-width: 100%; margin-top: .35rem; }
+
+.research-refresh { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.research-refresh .icon-button { min-height: 32px; height: auto; padding: .3rem .55rem; font-size: .82rem; }
+.research-refresh button[aria-disabled=true] { cursor: progress; color: var(--muted); }
+.research-refresh p { margin: 0; }
+.research-refresh p:empty { display: none; }
+.research-brief .pi-strip h3 { margin: .3rem 0; }
+.research-highlights { margin: .7rem 0; }
+.research-highlights section { padding: .6rem .8rem; }
+.research-pair { display: flex; flex-wrap: wrap; gap: .2rem .5rem; justify-content: space-between; margin-top: .3rem; }
+.research-pair span { color: #bac7d6; }
+.research-pair strong { font-size: .94rem; }
+.research-highlights progress { display: block; width: 100%; height: .5rem; accent-color: #639dec; }
+.research-highlights progress:first-of-type { accent-color: #96a2b6; }
+.research-table { container-type: inline-size; }
+.research-table caption { white-space: normal; overflow-wrap: normal; }
+.research-table thead th { text-transform: none; letter-spacing: normal; }
+@container (max-width: 38rem) {
+  .research-table :is(table, caption, tbody, tr, th, td) { display: block; width: 100%; min-width: 0; }
+  .research-table tr { margin: .5rem 0; background: var(--bg); border: 1px solid var(--line); border-radius: .4rem; }
+  .research-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .research-table tbody th:first-child { min-width: 0; color: #bad7ff; font-weight: 650; background: var(--surface-strong); }
+  .research-table tbody td { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .5rem; white-space: normal; padding: .4rem .55rem; }
+  .research-table tbody td::before { content: attr(data-label); color: #bac7d6; text-align: left; }
+}

@@ -171,22 +171,26 @@
   }
   function linked(row) {
     if (!row || row.fieldReasons?.symbol) return null;
-    if (matches.has(row) && compatible(row, matches.get(row))) return matches.get(row);
+    if (matches.has(row)) {
+      if (compatible(row, matches.get(row))) return matches.get(row);
+      matches.delete(row);
+    }
     const research = globalThis.PortfolioResearch?.describe(row);
     return research?.confirmed && research.assetClass === "Crypto"
       ? cryptoSeries.find(s => s.symbol === row.symbol) : null;
   }
   function compatible(row, candidate) {
     if (!candidate || row.fieldReasons?.symbol || row.symbol !== candidate.symbol) return false;
-    const research = globalThis.PortfolioResearch?.describe(row);
-    if ([research?.assetClass, row.assetClass].some(cls => cls && !["Equity", "ETF"].includes(cls))) return false;
+    // Revalidate even a previously confirmed file after a research refresh.
+    // The shared resolver includes publications, SEC frames and issuer conflicts.
+    if (!globalThis.PortfolioResearch?.listing) return false;
+    const listing = globalThis.PortfolioResearch.listing(row);
+    if (listing?.conflict || [listing?.assetClass, row.assetClass].some(cls => cls && !["Equity", "ETF"].includes(cls))) return false;
+    if (listing && (candidate.currency !== "USD" || row.assetClass && listing.assetClass !== row.assetClass)) return false;
     const aliases = new Map([["NASDAQ", "XNAS"], ["NASDAQ STOCK MARKET", "XNAS"], ["NYSE ARCA", "ARCX"],
       ["NYSE", "XNYS"], ["NEW YORK STOCK EXCHANGE", "XNYS"], ["LONDON STOCK EXCHANGE", "XLON"], ["ASX", "XASX"]]);
-    const exchange = row.exchangeName?.toUpperCase();
-    const listing = [...(globalThis.PortfolioSources?.equities ?? []), ...(globalThis.PortfolioSources?.funds ?? [])].find(s => s.symbol === row.symbol);
-    if (listing && (candidate.currency !== "USD" || candidate.exchange !== aliases.get(listing.exchange.toUpperCase()) ||
-      row.assetClass && listing.assetClass !== row.assetClass)) return false;
-    return (!exchange || candidate.exchange === (aliases.get(exchange) ?? exchange)) &&
+    const sameVenue = name => !name || candidate.exchange === (aliases.get(name.toUpperCase()) ?? name.toUpperCase());
+    return sameVenue(row.exchangeName) && sameVenue(listing?.exchange) &&
       (!row.assetCurrency || candidate.currency === row.assetCurrency);
   }
   function describe(row) {
@@ -213,20 +217,24 @@
     n.href = url;
     n.target = "_blank";
     n.rel = "noopener noreferrer";
-    return n;
+    const source = node("span", undefined, "pi-h-link");
+    source.append(n, node("code", url));
+    return source;
   }
   function table(root, title, columns, rows) {
     const wrap = node("div", undefined, "pi-scroll");
     wrap.tabIndex = 0;
     wrap.setAttribute("role", "region");
     wrap.setAttribute("aria-label", title);
+    if (title !== "Correlation heatmap") wrap.classList.add("pi-h-records");
     const grid = node("table"), head = node("thead"), line = node("tr"), body = node("tbody");
     for (const col of columns) line.append(node("th", col));
     head.append(line);
     for (const cells of rows) {
       const tr = node("tr");
-      for (const value of cells) {
+      for (const [i, value] of cells.entries()) {
         const td = node("td");
+        td.dataset.label = columns[i];
         td.append(value ?? "—");
         tr.append(td);
       }
@@ -237,24 +245,34 @@
     wrap.append(grid);
     root.append(wrap);
   }
-  function graph(root, values, dates, label, low, high, formatter, data) {
+  function graph(root, values, dates, label, low, high, formatter, data, timeAxis = false) {
     const chart = node("div", undefined, "pi-h-chart");
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 800 160");
     svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const start = Date.parse(dates[0]), span = Date.parse(dates.at(-1)) - start;
+    const x = i => 800 * (timeAxis ? (Date.parse(dates[i]) - start) / span : i / (dates.length - 1));
     let path = "", gap = true;
     values.forEach((v, i) => {
-      if (numeric(v)) path += (gap ? "M" : "L") + (i * 800 / (dates.length - 1)).toFixed(2) + " " + (3 + 154 * (high - v) / (high - low)).toFixed(2);
+      if (timeAxis && i && Date.parse(dates[i]) - Date.parse(dates[i - 1]) > DAY * (data[i] === "OneWeek" ? 7.5 : 1.5)) gap = true;
+      if (numeric(v)) path += (gap ? "M" : "L") + x(i).toFixed(2) + " " + (3 + 154 * (high - v) / (high - low)).toFixed(2);
       gap = !numeric(v);
     });
     const curve = document.createElementNS(svg.namespaceURI, "path");
     curve.setAttribute("d", path);
-    svg.append(curve);
+    const cursor = document.createElementNS(svg.namespaceURI, "line");
+    cursor.setAttribute("y1", "0");
+    cursor.setAttribute("y2", "160");
+    cursor.setAttribute("stroke", "var(--muted)");
+    svg.append(curve, cursor);
     const slider = node("input"), output = node("output");
     Object.assign(slider, { type: "range", min: 0, max: dates.length - 1, value: dates.length - 1 });
     slider.setAttribute("aria-label", label + " observation");
     function inspect() {
       const i = slider.valueAsNumber;
+      cursor.setAttribute("x1", x(i));
+      cursor.setAttribute("x2", x(i));
       output.textContent = dates[i] + " · " + formatter(values[i]);
       slider.setAttribute("aria-valuetext", output.textContent);
     }
@@ -263,9 +281,11 @@
     const detail = node("details");
     detail.append(node("summary", "Accessible values by date"));
     detail.addEventListener("toggle", () => {
-      if (detail.open && detail.children.length === 1) table(detail, label, ["End date", label, "Input"], dates.map((d, i) => [d, formatter(values[i]), data[i]]));
+      if (detail.open && detail.children.length === 1) table(detail, label, [timeAxis ? "Candle start" : "End date", label, "Input"], dates.map((d, i) => [d, formatter(values[i]), data[i]]));
     });
-    chart.append(node("h4", label), note(dates[0] + " to " + dates.at(-1) + " · top " + formatter(high) + " · bottom " + formatter(low)), svg, slider, output, detail);
+    const scale = timeAxis ? format : formatter;
+    chart.append(node("h4", label), note(dates[0].slice(0, 10) + " to " + dates.at(-1).slice(0, 10) +
+      " · scale " + scale(low) + " – " + scale(high)), svg, slider, output, detail);
     root.append(chart);
   }
 
@@ -334,10 +354,117 @@
   }
 
 
+  // A broker candle is descriptive only. This path never feeds analyse(),
+  // portfolio valuation, or any public-source adapter.
+  function brokerHistory(panel, row) {
+    if (row.fieldReasons?.symbol || !row.symbol || !globalThis.loadHoldingHistory) {
+      panel.append(note("Broker chart unavailable. A verified instrument symbol is required."));
+      return;
+    }
+    const chart = node("div"), controls = node("div", undefined, "pi-presets");
+    const status = note("Choose a window to request eToro prices. Coverage depends on the returned candles.");
+    status.setAttribute("role", "status");
+    controls.append(node("strong", "eToro chart"));
+    const periods = [["1m", "1 month"], ["1y", "1 year"], ["5y", "5 years"], ["max", "Max window"]];
+    let loading = false;
+    const buttons = periods.map(([period, title]) => button(title, async () => {
+      const ticket = generation;
+      if (!chart.isConnected || loading) return;
+      loading = true;
+      for (const control of buttons) {
+        control.setAttribute("aria-disabled", "true");
+        control.setAttribute("aria-pressed", String(control.textContent === title));
+      }
+      status.textContent = "Loading " + row.symbol + "…";
+      chart.replaceChildren();
+      try {
+        const result = await globalThis.loadHoldingHistory(row, period);
+        if (!chart.isConnected || generation !== ticket) return;
+        const { points, cache } = result;
+        const dates = points.map(p => p.at), closes = points.map(p => p.close);
+        const expiry = Date.parse(cache.expiresAt);
+        const evidence = points.length + " " + (result.interval === "OneDay" ? "daily" : "weekly") +
+          " candles · fetched " + cache.cachedAt.slice(0, 19).replace("T", " ") + " UTC · candle starts in UTC";
+        const stale = cache.state === "stale" || Date.now() >= expiry;
+        status.textContent = (stale ? "Stale · " : "") + evidence;
+        if (!stale) setTimeout(() => {
+          if (status.isConnected && status.textContent === evidence) status.textContent = "Expired · " + evidence;
+        }, expiry - Date.now() + 1);
+        if (points.length < 2) {
+          chart.append(note("Only one observation returned · " + dates[0] + " · close " + closes[0]));
+          return;
+        }
+        const minimum = Math.min(...closes), maximum = Math.max(...closes);
+        const padding = minimum === maximum ? Math.max(1, maximum * .01) : 0;
+        graph(chart, closes, dates, row.symbol + " · eToro close · unit unverified", minimum - padding, maximum + padding,
+          String, points.map(() => result.interval), true);
+      } catch (error) {
+        if (!chart.isConnected || generation !== ticket) return;
+        status.textContent = error?.status === 429 ? "Rate limited. Retry later." :
+          "No verified chart returned for this symbol and window. Try another window or inspect the connection.";
+      } finally {
+        loading = false;
+        for (const control of buttons) control.setAttribute("aria-disabled", "false");
+      }
+    }));
+    controls.append(...buttons);
+    panel.append(controls, status, chart, note("Breaks include market closures and missing intervals. Currency, session, completion and adjustments are unverified. Excluded from risk calculations and portfolio returns."));
+  }
+
+  function diagnostics(root, series) {
+    const metrics = node("dl", undefined, "pi-h-metrics");
+    for (const [name, value] of [
+      ["20 intervals", pct(series.momentum)], ["Daily volatility", pct(series.volatility)],
+      ["Drawdown", pct(series.drawdown)], ["Worst drawdown", pct(series.maxDrawdown)],
+    ]) {
+      const group = node("div");
+      group.append(node("dt", name), node("dd", value));
+      metrics.append(group);
+    }
+    root.append(metrics, note(series.observed + " prices · " + (series.dates.length - series.observed) +
+      " gaps · " + series.count + " adjacent returns · last price " + (series.asOf ?? "unavailable")));
+  }
+
   function render(root, ctx) {
     const panel = node("section", undefined, "pi-history");
     root.replaceChildren(panel);
-    panel.append(node("h3", "Instrument history"), note("Reference series only. Current holdings cannot reconstruct past portfolio returns. Broker candles lack confirmed adjustment, currency and session conventions."));
+    const row = ctx.row;
+    panel.append(node("h3", row ? row.symbol + " · instrument history" : "Public instrument histories"));
+    const riskHistory = node("div");
+    let previous;
+    function recheck() {
+      if (!row) return;
+      const match = linked(row);
+      const candidate = local.find(s => s.symbol === row.symbol);
+      const confirmable = compatible(row, candidate);
+      if (previous && previous.match === match && previous.confirmable === confirmable) return;
+      if (previous) riskHistory.replaceChildren();
+      previous = { match, confirmable };
+      if (match) {
+        riskHistory.append(note((match.records ? "Coin Metrics · confirmed identity" : "Local assertion · " + match.source) +
+          " · " + match.currency + " · " + match.basis + " · " + match.receivedAt));
+        diagnostics(riskHistory, match);
+        observations(riskHistory, match);
+      } else {
+        riskHistory.append(note("No compatible linked risk history. Volatility, drawdown and correlations are unavailable for this holding."));
+        if (confirmable) {
+          riskHistory.append(button("Confirm same equity or ETF listing · " + row.symbol + " · " + candidate.exchange + " · " + candidate.currency,
+            () => {
+              if (compatible(row, candidate)) matches.set(row, candidate);
+              recheck();
+            }));
+        } else if (candidate) {
+          riskHistory.append(note("Local series excluded. Check the issuer, class, venue and currency against Research."));
+        } else if (["BTC", "ETH"].includes(row.symbol) && row.assetClass === "Crypto") {
+          riskHistory.append(note("Confirm the token in Research and load the public comparison below."));
+        }
+      }
+    }
+    if (row) {
+      recheck();
+      panel.append(riskHistory);
+      brokerHistory(panel, row);
+    }
     const status = note(notice);
     status.setAttribute("role", "status");
     const actions = node("div", undefined, "pi-presets");
@@ -375,12 +502,14 @@
     }
     const fetchButton = button("Load BTC + ETH history", () => load());
     fetchButton.disabled = Boolean(active);
-    actions.append(fetchButton, button("Clear histories", () => { reset(); ctx.refresh(); }));
-    const provider = note("Optional fixed public request for five years of completed UTC days. No account input is sent. Calculations adapted from ");
-    provider.append(link("Coin Metrics Community", "https://community-api.coinmetrics.io/v4/"), " · ",
+    actions.append(fetchButton);
+    const provider = note("Optional fixed request for five years of completed UTC days. No account input is sent. Coin Metrics PriceUSD is the daily USD reference price at UTC day end, excluding distributions.");
+    const sources = node("details");
+    sources.append(node("summary", "Public sources and terms"),
+      note("Inside Yogi OS, select and copy a URL to visit the publisher."),
+      link("Coin Metrics Community", "https://community-api.coinmetrics.io/v4/"),
       link("PriceUSD", "https://github.com/coinmetrics/docs-website/blob/master/asset-metrics/market/priceusd.md"),
-      " · daily USD reference price at UTC day end, excluding distributions · ",
-      link("Non-commercial use", "https://creativecommons.org/licenses/by-nc/4.0/"), ".");
+      link("Non-commercial use", "https://creativecommons.org/licenses/by-nc/4.0/"));
     const details = node("details");
     const pick = node("input");
     Object.assign(pick, { type: "file", multiple: true, accept: ".json,.csv", disabled: Boolean(active) });
@@ -391,33 +520,31 @@
       note("Use simple file names, UTC Z vintages, regular sessions, four-character market codes and major currencies. Supply every expected session including missing closes. Up to 12 symbols, 8,000 sessions and 8 MB total."),
       node("pre", '{"schema_version":1,"calendar":{"id":"…","timezone":"…","session":"regular","close_time":"HH:MM:SS","source":"…","source_as_of":"…","sessions":["YYYY-MM-DD","…"]},"series":[{"symbol":"…","exchange":"…","currency":"…","csv":"….csv","sha256":"…","source":"…","source_as_of":"…","timestamp_meaning":"exchange_session_date","price_basis":"split_adjusted","volume_basis":"unknown","raw_close_basis":"unknown","calendar_id":"…"}]}'),
       note("CSV header date,close,volume with optional raw_close. Blank for unavailable values. Split-adjusted excludes distributions. Use total_return_adjusted for reinvested distributions. Volume and raw_close are unused."), pick);
-    panel.append(provider, actions, details, status);
+    const crypto = node("details");
+    crypto.open = !row || row.assetClass === "Crypto";
+    crypto.append(node("summary", "Public BTC and ETH comparison"), provider, actions, sources);
+    panel.append(details, crypto, status);
     const list = [...cryptoSeries, ...local];
-    const row = ctx.row;
-    if (row) {
-      const match = linked(row);
-      const candidate = local.find(s => s.symbol === row.symbol);
-      if (match) panel.append(note(row.symbol + " · linked " + (match.records ? "via confirmed research" : "by local assertion") + "."));
-      else if (compatible(row, candidate)) {
-        panel.append(button("Confirm same equity or ETF listing · " + row.symbol + " · " + candidate.exchange + " · " + candidate.currency,
-          () => { matches.set(row, candidate); ctx.refresh(); }));
-      } else panel.append(note("No compatible linked history for " + row.symbol + ". For BTC or ETH, confirm identity in Research and load the public comparison."));
-    }
-    if (!list.length) return;
-    panel.append(note("Momentum uses 20 consecutive price intervals. Daily volatility is the sample standard deviation of adjacent log returns, with at least 20 returns. Missing sessions break returns. Current and worst drawdowns compare observed prices to the running high. Gaps may conceal peaks and losses. Dashes mean unavailable."));
+    if (list.length || active) panel.append(button("Clear histories", () => { reset(); ctx.refresh(); }));
+    if (!list.length) return recheck;
+    panel.append(node("h3", "Comparison series · independent of portfolio returns"), note("Momentum uses 20 consecutive price intervals. Daily volatility is the sample standard deviation of adjacent log returns, with at least 20 returns. Missing sessions break returns. Current and worst drawdowns compare observed prices to the running high. Gaps may conceal peaks and losses. Dashes mean unavailable."));
     const inspect = node("section", undefined, "pi-card");
     const select = s => {
+      inspect.hidden = false;
       inspect.replaceChildren(node("h3", s.symbol + " · " + (s.source ?? "Coin Metrics") + " · " + s.basis),
         note(s.calendar + " · " + s.exchange + " · " + s.currency + " · requested " + s.dates[0] + " to " + s.dates.at(-1) +
           (s.source ? " · local snapshot " : " · fetched ") + s.receivedAt));
+      diagnostics(inspect, s);
       observations(inspect, s);
     };
     table(panel, "Price history coverage", ["Inspect", "Last price date", "Prices", "Missing", "Returns", "Momentum", "Daily vol.", "Drawdown", "Worst", "Source"],
       list.map(s => [button(s.symbol, () => select(s)), s.asOf, s.observed, s.dates.length - s.observed, s.count, pct(s.momentum), pct(s.volatility), pct(s.drawdown),
         pct(s.maxDrawdown), s.source ? "Local assertion" : s.asOf === iso(Date.now() - DAY) ? "Public · through yesterday" : "Public · stale / partial"]));
-    select(linked(row) ?? list[0]);
+    inspect.hidden = true;
+    if (!row) select(list[0]);
     panel.append(inspect, note("Only identical market, currency, session calendar and adjustment basis qualify. Comparisons are descriptive. Low correlation does not guarantee diversification."));
     comparisons(panel, list);
+    return recheck;
   }
 
   globalThis.PortfolioHistory = Object.freeze({ render, describe, reset, analyse, correlate, publicSeries, localSeries, compatible });

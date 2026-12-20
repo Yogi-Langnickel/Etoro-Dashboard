@@ -261,8 +261,9 @@
       const name = node("th", label);
       name.scope = "row";
       row.append(name);
-      for (const content of cells) {
+      for (const [i, content] of cells.entries()) {
         const cell = node("td");
+        cell.dataset.label = columns[i + 1];
         cell.append(content);
         row.append(cell);
       }
@@ -273,7 +274,16 @@
   const scenarios = ["A", "B"];
   const percent = n => finite(n) ? n.toLocaleString("en-AU", { maximumFractionDigits: 3 }) + "%" : "—";
   const precise = n => finite(n) ? String(n) : "—";
-  const nativePrice = (value, code) => finite(value) ? code + " " + precise(value) : "—";
+  const compact = value => !finite(value) ? "—" : Math.abs(value) < 1e-6 && value !== 0 ?
+    value.toExponential(6) : value.toLocaleString("en-AU", { maximumSignificantDigits: 8 });
+  const nativePrice = (value, code) => finite(value) ? code + " " + compact(value) : "—";
+
+  function button(label, apply) {
+    const control = node("button", label, "icon-button");
+    control.type = "button";
+    control.addEventListener("click", apply);
+    return control;
+  }
   const frequencies = [[52, "Weekly"], [26, "Fortnightly"], [12, "Monthly"], [4, "Quarterly"], [1, "Yearly"]];
 
   function assumptions(ctx, fields, price) {
@@ -283,9 +293,10 @@
       ? rates[currency] / rates[row.assetCurrency] : null;
     const grid = table("Editable assumptions · " + currency, ["Input", "A", "B"]);
     for (const [key, label, initial, min = 0, max = 1e12] of [
+      ["price", "Purchase price · " + row?.assetCurrency, price],
       ["deposit", "New funding", 0], ["purchase", "Purchase before fee", 0],
-      ["fee", "One-off fee", 0], ["price", "Purchase price · " + row?.assetCurrency, price],
-      ["fx", currency + " per " + row?.assetCurrency, seed, 0, limit],
+      ["fee", "One-off fee", 0],
+      ["fx", currency + " per " + row?.assetCurrency + (row?.assetCurrency === "GBX" ? " · GBX = pence · 100 per GBP" : ""), seed, 0, limit],
       ["target", "Target weight % (optional)", null, 0, 100],
       ["recurring", "Recurring investment", 0], ["frequency", "Every period", 12],
       ["years", "Years", 10, 1, 30], ["annual", "Annual return %", 0, -100, 1000],
@@ -306,7 +317,8 @@
           if (key === "fx" && same) input.readOnly = true;
         }
         input.setAttribute("aria-label", "Scenario " + scenarios[i] + " · " + label);
-        input.value = initial === null ? "" : String(initial);
+        const funded = row && i === 0 && (key === "deposit" || key === "purchase");
+        input.value = funded ? "1000" : initial == null ? "" : String(initial);
         scenario[key] = input;
         return input;
       }));
@@ -376,26 +388,56 @@
     const native = n => nativePrice(n, row.assetCurrency);
     const baseline = standalone ? null : marketValue(view, row);
     const observed = standalone ? null : quote(view, row);
-    if (!standalone) panel.append(
-      node("p", "eToro " + view.environment + " snapshot · " + (view.providerUpdatedAt ?? "provider time unknown") +
-        " · " + precise(row.units) + " units · Native quote " + native(observed.price) + " · " + observed.label +
-        " · Market value " + display(baseline) + " · Available cash " + display(available(view)) + " · Equity " + display(equity(view))),
-      node("p", "Local illustration only. Edit either column to compare outcomes. New funding pays for the purchase and fee first, then available cash. The purchase price and FX also revalue the units already held. Each return is your assumption."),
-    );
-    if (observed && !observed.mark) panel.append(node("p", observed.seed ?
-      "Historical quote copied as an editable assumption. Check the observation date before comparing scenarios." :
-      "No reliable dated quote for the default price. Enter a hypothetical price to compare scenarios.", "pi-sim-warning"));
     const fields = [{}, {}];
-    const inputs = assumptions(standalone ? { currency } : ctx, fields, observed?.seed);
-    const copy = node("button", "Copy A to B", "icon-button");
-    copy.type = "button";
-    const reset = node("button", "Reset both", "icon-button");
-    reset.type = "button";
-    const actions = node("div", undefined, "pi-sim-actions");
-    actions.append(copy, reset);
-    const note = node("p", undefined, "pi-sim-warning");
-    note.setAttribute("role", "status");
+    const inputs = assumptions(standalone ? { currency } : ctx, fields, observed?.mark);
+    const notice = node("p", undefined, "pi-sim-warning");
+    notice.setAttribute("role", "status");
+    const headline = node("div", undefined, "pi-sim-headline");
+    headline.setAttribute("aria-live", "polite");
     const summary = node("div");
+    const actions = node("div", undefined, "pi-sim-actions");
+    const adoption = node("span");
+    const canAdopt = !standalone && !observed.mark && positive(observed.price);
+    function adopt() {
+      for (const field of fields) field.price.value = String(observed.price);
+      adoption.textContent = "Applied to A + B.";
+      refresh();
+    }
+    if (!standalone) {
+      const intro = node("p", compact(row.units) + (row.units === 1 ? " unit · " : " units · ") + display(baseline) + " covered value · " +
+        display(available(view)) + " cash · " + currency + " scenarios");
+      panel.append(intro);
+      if (!observed.mark) {
+        const warning = node("div", undefined, "pi-sim-warning");
+        warning.append(node("span", canAdopt
+          ? native(observed.price) + " · " + (observed.seed ? "Stale" : "Time unverified") + ". Hypothetical use only."
+          : observed.label + ". Enter a hypothetical price below."));
+        if (canAdopt) warning.append(button("Use observed price for A + B", adopt), adoption);
+        panel.append(warning);
+      } else panel.append(node("p", "Starting price " + native(observed.price) + " · " + observed.label));
+      actions.append(node("strong", "Fund & invest in A · " + currency));
+      for (const amount of [250, 1000, 5000]) actions.append(button(amount.toLocaleString("en-AU"), () => {
+        fields[0].deposit.value = fields[0].purchase.value = String(amount);
+        refresh();
+      }));
+    }
+    const copy = button("Copy A to B", () => {
+      for (const key of Object.keys(fields[0])) fields[1][key].value = fields[0][key].value;
+      adoption.textContent = "";
+      refresh();
+    });
+    const reset = button("Reset both", () => {
+      render(root, ctx);
+      root.querySelector("button, input")?.focus();
+    });
+    actions.append(copy, reset);
+    panel.append(notice, headline, actions);
+    const controls = node("div", undefined, "pi-sim-actions");
+    controls.append(node("strong", "Years · both scenarios"));
+    for (const years of [5, 10, 15, 20]) controls.append(button(String(years), () => {
+      for (const field of fields) field.years.value = String(years);
+      refresh();
+    }));
     const chartArea = node("div", undefined, "pi-sim-chart");
     const graph = node("div");
     const year = node("input");
@@ -404,7 +446,7 @@
     year.max = "10";
     year.value = "10";
     year.setAttribute("aria-label", "Inspect projection year");
-    chartArea.append(node("h4", standalone ? "Hypothetical accumulation" : "Hypothetical holding value"), graph, year);
+    chartArea.append(node("h4", standalone ? "Hypothetical accumulation" : "Hypothetical holding value"), controls, graph, year);
     const annual = node("details");
     const schedule = node("div");
     annual.append(node("summary", "Annual values, contributions and growth"), schedule);
@@ -412,6 +454,9 @@
     const method = node("details");
     method.append(node("summary", "How these figures work"));
     if (!standalone) method.append(
+      node("p", "eToro " + view.environment + " · " + (view.providerUpdatedAt ?? "provider time unknown") +
+        " · " + precise(row.units) + " units · " + row.assetCurrency + " " + precise(observed.price) +
+        " · " + observed.label + " · Equity " + display(equity(view))),
       node("p", clockRule),
       node("p", "The initial price comes from position rates where available. FX starts at 1 for identical currencies, otherwise from the displayed ECB reference where available. Enter a rate when absent. Scenario FX stays constant. Account conversion stays at the dashboard reference."),
       node("p", "Revised equity replaces the selected market value with units × assumed price × FX, adds the deposit once and subtracts the fee. Purchases move cash into units. Weight = revised holding ÷ positive revised equity. Missing or conflicting current exposure and account data limit these comparisons."),
@@ -421,7 +466,8 @@
     method.append(node("p", "Annual return is effective. Each period compounds by (1 + annual rate) raised to 1 ÷ periods per year, followed by a fresh contribution. Contributions count purchase, fee and recurring payments. Growth excludes the upfront fee and any starting holding. Unallocated cash is outside this projection. A dash indicates unavailable evidence, an unset target, an out-of-range result or a shorter horizon."),
     );
     const side = node("div");
-    side.append(inputs, actions, note);
+    side.append(inputs);
+    if (!standalone) panel.append(node("p", "Illustrations only. New funding pays first, then available cash. Your assumed price and FX revalue existing units. Returns and fees are editable."));
     const comparison = node("div", undefined, "pi-sim-comparison");
     comparison.append(side, summary);
     panel.append(comparison, chartArea, annual, stress, method);
@@ -435,24 +481,49 @@
         if (baseline === null || equity(view) === null) notices.push("Reconciled market value and positive equity required for weights and targets.");
         if (openingCost(row) === null) notices.push("Missing or inconsistent opening costs. Average and break-even unavailable.");
       }
-      results.forEach((r, i) => {
-        if (r.error) notices.push(scenarios[i] + " · " + r.error);
-        else if (!r.series) notices.push(scenarios[i] + " · Projection exceeds the supported numeric range.");
+      const issues = results.map((r, i) => {
+        if (!r.error) return r.series ? null : "Projection exceeds the supported numeric range.";
+        return !standalone && !positive(args[i].price)
+          ? "enter a positive " + row.assetCurrency + " purchase price" + (!positive(args[i].fx) ? " and FX rate." : ".")
+          : r.error;
       });
-      note.textContent = notices.join(" ");
+      if (issues[0] && issues[0] === issues[1]) notices.push("A + B · " + issues[0]);
+      else issues.forEach((issue, i) => { if (issue) notices.push(scenarios[i] + " · " + issue); });
+      notice.textContent = notices.join(" ");
+      headline.replaceChildren();
+      results.forEach((result, i) => {
+        if (result.error) return;
+        const card = node("section", undefined, "pi-sim-card");
+        card.dataset.scenario = scenarios[i];
+        card.append(node("h4", scenarios[i] + " · " + money(args[i].purchase) + " purchase"));
+        const metrics = node("dl");
+        const metric = (label, value) => metrics.append(node("dt", label), node("dd", value));
+        if (standalone) {
+          metric("Paid in", money(result.series?.at(-1).contributions));
+          metric("After " + args[i].years + " y", money(result.series?.at(-1).value));
+        } else {
+          metric("Extra units", compact(result.extra));
+          metric("New average", native(result.weighted));
+          metric("Equity share", percent(result.current) + " → " + percent(result.allocation));
+          if (args[i].target !== null) metric("Fresh deposit to " + percent(args[i].target), money(result.fresh));
+        }
+        card.append(metrics);
+        headline.append(card);
+      });
       const grid = table("Results · " + currency, ["Metric", "A", "B"]);
       const add = (label, getter) => grid.add(label, results.map((r, i) => r.error ? "—" : getter(r, args[i])));
       if (!standalone) {
-        add("Additional units", r => precise(r.extra));
-        add("Revised quantity", r => precise(r.quantity));
-        add("Weighted average", r => native(r.weighted));
+        add("Revised quantity", r => compact(r.quantity));
+        add("Revised holding", r => money(r.revised));
+        add("Revised equity", r => money(r.after));
+        for (const drop of [50, 80]) {
+          add("Holding loss · −" + drop + "%", r => money(r.shocks.find(s => s.percent === drop).losses[0]));
+        }
         add("Break-even incl. fee", r => native(r.breakEven));
         add("Recovery required", r => percent(r.recovery));
         add("Existing cash used", r => money(r.existing));
         add("New cash left", r => money(r.unallocated));
-        add("Revised holding", r => money(r.revised));
-        add("Revised equity", r => money(r.after));
-        add("Snapshot → revised weight", r => percent(r.current) + " → " + percent(r.allocation));
+
         add("Target principal · fixed funding", r => money(r.fixed) + (r.fixed !== null && !r.feasible ? " · funding shortfall or cash unknown" : ""));
         add("Target deposit · fresh only", r => money(r.fresh));
       }
@@ -462,9 +533,32 @@
       if (standalone) add("Growth after fee", (r, a) => money(r.series ? r.series.at(-1).growth - a.fee : null));
       else add("Added loss at chosen shock", (r, a) => money(r.shocks.find(s => s.percent === a.decline).incremental));
       summary.replaceChildren(grid.container);
+      if (results.every(r => r.error)) {
+        const guide = node("section", undefined, "pi-sim-guide");
+        const needsPrice = !standalone && args.some(a => !positive(a.price));
+        guide.append(node("h4", needsPrice ? "Choose a hypothetical price" : "Check the assumptions"),
+          node("p", needsPrice
+            ? "Set the purchase price in " + row.assetCurrency + " for each scenario. Results appear as soon as its inputs are valid."
+            : "Resolve the highlighted issues above to compare scenarios."));
+        if (needsPrice) {
+          const manual = node("div", undefined, "pi-sim-actions");
+          fields.forEach((field, i) => manual.append(button("Enter price for " + scenarios[i], () => field.price.focus())));
+          guide.append(manual);
+          if (canAdopt) guide.append(node("p", "Or apply the observed price to both. Its timing is unverified. This replaces both price inputs."),
+            button("Apply " + native(observed.price) + " to A + B", () => {
+              adopt();
+              fields[0].price.focus();
+            }));
+          guide.append(node("p", "Compare extra units, average price, allocation and potential losses. Adjust funding separately from the purchase."));
+        }
+        summary.replaceChildren(guide);
+      }
 
+      const priorHorizon = year.max;
+      const atEnd = year.value === priorHorizon;
       chartArea.hidden = annual.hidden = !results.some(r => r.series);
       graph.replaceChildren(...plot(results, year, money));
+      if (atEnd) { year.value = year.max; year.oninput(); }
       const annualGrid = table("End of each year · " + currency, ["Year", "A value", "A paid in", "A growth", "B value", "B paid in", "B growth"]);
       for (let i = 0; i <= Number(year.max); i++) {
         annualGrid.add(String(i), results.flatMap(r => ["value", "contributions", "growth"].map(key => money(r.series?.[i]?.[key]))));
@@ -474,11 +568,12 @@
       stress.replaceChildren(node("h4", "Immediate downside · losses in " + currency),
         node("p", "Equal declines apply to covered real 1× longs at unchanged FX. Each scope is separate. Added loss compares the purchase with cash at the same assumed price. Excludes fees, cash, unsupported exposures and any omitted rows."));
       const validResult = results.find(r => !r.error);
+      stress.hidden = !validResult;
       if (!validResult) return;
       const declines = [...new Set(results.flatMap(r => r.shocks?.map(s => s.percent) ?? []))].sort((x, y) => x - y);
       if (validResult.scopes.length === 3) stress.append(node("p", "Class coverage excludes " + validResult.unknown + " unclassified other rows."));
       for (const scope of validResult.scopes) {
-        const losses = table(scope.label + " · " + (1 + scope.count) + " rows covered · " + scope.missing + " excluded", ["Decline", "A loss", "B loss"]);
+        const losses = table(scope.label + " · " + (1 + scope.count) + " covered · " + scope.missing + " excluded", ["Decline", "A loss", "B loss"]);
         for (const d of declines) {
           losses.add(percent(d), results.map(r => r.error || !finite(scope.value + r.revised) ? "—" : money((scope.value + r.revised) * (d / 100))));
         }
@@ -487,14 +582,9 @@
       if (validResult.scopes.length < 3) stress.append(node("p", "Combined class shock unavailable. Selected asset class unverified."));
     }
 
-    inputs.addEventListener("input", refresh);
-    copy.addEventListener("click", () => {
-      for (const key of Object.keys(fields[0])) fields[1][key].value = fields[0][key].value;
+    inputs.addEventListener("input", event => {
+      if (fields.some(f => f.price === event.target)) adoption.textContent = "";
       refresh();
-    });
-    reset.addEventListener("click", () => {
-      render(root, ctx);
-      root.querySelector("input")?.focus();
     });
     refresh();
   }

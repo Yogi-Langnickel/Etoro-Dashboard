@@ -5,7 +5,8 @@ Security-first dashboard for viewing and interacting with eToro API data.
 ## Status
 
 The local read-only dashboard keeps eToro credentials server-side, exposes
-normalized selected-profile Real/Demo portfolio and default-watchlist views to the browser, resolves
+normalized selected-profile Real/Demo portfolio and default-watchlist views to
+the browser, resolves
 market symbols by verified exact match, batches current-rate reads, and loads
 selected-period close-price charts. The three tabs are Portfolio View,
 Watchlist Items and Bot Control. The server briefly caches provider responses
@@ -29,7 +30,8 @@ Statistics reuse the selected portfolio snapshot. Cash percentage divides
 available cash by positive equity. Largest holding ranks displayed instruments
 by instrument margin and divides by provider total used margin in v1; omitted
 or incomplete holdings may change that ranking. Direct, copy/mirror cash and
-frozen pending-order scopes are disclosed separately. Invested capital is not complete leveraged
+frozen pending-order scopes are disclosed separately. Invested capital is not
+complete leveraged
 risk exposure. Account return history, account drawdown and account dividend
 history remain unavailable. Intelligence analyses individual instruments.
 
@@ -38,55 +40,89 @@ in-memory cache/backoff metadata is allowed for freshness and rate-limit
 protection; account-linked history belongs in a separately reviewed
 Money-maker worker store if it is needed later.
 
-Research Desk financial-record context includes a fixture-backed SEC
-companyfacts normalizer. It exposes normalized coverage fields only and keeps
-live SEC fetching blocked until a server-side cache/rate-limit policy and SEC
-User-Agent contact value are configured.
+## Portfolio Intelligence and Investment Research v1.1
 
-## Portfolio Intelligence and Investment Research v1
+In Yogi OS, choose **eToro Dashboard**. If you started Yogi OS before
+updating, quit and reopen it to restart the managed server. The standalone
+[Portfolio View](http://127.0.0.1:4173/) has the same controls. Both start
+on **Demo** and check only the selected profile. A missing Demo profile
+leaves the account view unavailable. Real requires deliberate selection.
+For a credential-free look at the included research, use
+`npm run start:offline`. It denies provider reads, including FX, SEC and
+Coin Metrics.
 
-With the dashboard running, open [Portfolio View](http://127.0.0.1:4173/)
-and expand **Portfolio Intelligence** above Statistics. In Yogi OS, open
-**eToro Dashboard** and use the same controls. A holding's inspector also has
-**Research holding** and **Simulate investment** shortcuts. For a credential-free
-look at the public library, start with `npm run start:offline`. Offline mode
-disables all provider reads, including FX and public crypto history.
-
-1. **Holdings overview** lets you filter by name, class or evidence gaps
-   and sort by value, share of equity, P/L or history. Check omitted counts
-   and scroll across to see evidence dates. Select a symbol to inspect it.
-   Intelligence prefers AUD when current ECB rates permit, respects an explicit
-   display choice and labels a fallback to account currency. Native rates stay
-   in their original units.
-1. **Research** separates facts, calculations and hypotheses. Check identity
-   before confirming a candidate. Known conflicts prevent a match. Open
-   **Browse public research** to inspect any publication independently.
-1. **Simulator** compares two local illustrations. Enter new funding and the
-   intended purchase separately. Leave funding at zero to use available cash.
-   Edit price, FX, fee, target, recurring payments, annual return and horizon
-   (1–30 years). **Copy A to B** lets you isolate one change. Use the chart
-   slider and expand the annual table for contributions and growth. Without
-   an eligible holding, **Standalone accumulation** uses only your AUD inputs.
-   It makes no claim about ownership, funding capacity or allocation.
-1. **Risk** shows coverage for each group, ranks covered instruments, estimates
-   overlap and applies a separate decline to each class. Presets range from
-   0% to 100%. Missing values stay outside the loss calculation. Check counts
-   before interpreting partial results.
-1. **History** supports a fixed public BTC and ETH comparison on request and
-   local public files. Select a series for drawdown or a pair for rolling
-   correlation. The research library and public comparisons work without
-   a portfolio. Neither creates a holding.
+1. **Holdings** opens first, ranked by covered market value. Search by symbol
+   or name, filter by class or coverage and compare equity shares, observed
+   prices, unrealised P/L and research dates. Open the inspector for lots and
+   source details. **Account statistics** and **Provider values** explain cash,
+   margin and liquidation separately.
+1. **Research** separates evidence, calculations and hypotheses. Check the
+   issuer, instrument and venue before confirming a match. A conflicting
+   listing stays separate. **Browse public research** opens the included
+   library independently of the portfolio.
+1. **Refresh US filings** requests the same public SEC directory and annual
+   facts across the market for everyone. Matching happens locally. An access
+   limit, missing facts or absent listing can leave gaps. Check the fiscal
+   period and accession before comparing figures. A reporting period end is
+   different from the date a filing became public.
+1. **Simulator** compares editable illustrations A and B. For supported
+   positions, A starts with 1,000 in new funding and the same purchase amount
+   in display currency. B starts at zero. For GBX prices, FX is per penny
+   (100 GBX per GBP). An undated or stale price requires
+   explicit adoption as a hypothetical assumption or manual entry. A conflict
+   cannot be adopted. Set a target weight to see the funding required. Use
+   **Copy A to B** to isolate one change, compare declines of 50% and 80%,
+   and explore regular contributions over 5, 10, 15 or 20 years. Without an
+   eligible holding, **Standalone accumulation** uses only your AUD inputs.
+1. **Portfolio risk** ranks covered holdings and shows class, sector, geography
+   and currency coverage. Inspect disclosed fund overlap and vary the decline
+   for each class. Missing values stay outside the loss calculation.
+1. **History** starts with the selected instrument. Choose a window to load
+   eToro candles. These show price observations only. Use eligible public
+   histories for drawdowns, volatility and rolling correlations. Public
+   comparisons are independent of broker values.
 
 ### What the data cover
 
-| Evidence | Supported uses | Important limits |
-| --- | --- | --- |
-| eToro portfolio and catalogues | Account equity, available cash, trading margin, signed exposure, liquidation, native rates, class, industry and exchange where resolved | Read times differ. Unknown metadata stays visible. Asset denomination does not measure business currency risk. |
-| [ECB reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) | Indicative display currency per account unit | No transaction quotes or fees |
-| SEC filings and issuer releases for AAPL, MSFT and NVDA | Annual comparisons, margins, cash flow, share counts, dividends, borrowings, selected Form 4 observations, two historical P/E observations, risks and dated developments | Earnings used for fiscal close P/E appeared later. No implied typical valuation or insider sentiment. |
-| Issuer disclosures for IVV, IVW, IWB, SPY, VOO and QQQ | Benchmark, fees, tracking difference and disclosed top holdings at 30 September 2026 | Partial look-through. Overlap sums the smaller weight of each shared company on matching dates, combining Alphabet classes. |
-| BTC and ETH protocol and US trust filings | Supply mechanics, trust flows and dated token price observations | A trust's creations and redemptions cannot identify buyers or measure all demand. |
-| [Coin Metrics Community](https://community-api.coinmetrics.io/v4/) | Five years of completed UTC days requested for both assets, including USD reference prices, supply, market cap, active addresses and transactions where supplied | [Non-commercial terms](https://creativecommons.org/licenses/by-nc/4.0/). No verified realised price, MVRV or holder cohorts. |
+- **eToro portfolio and catalogues**
+  Account equity, available cash, trading margin, signed exposure,
+  liquidation, native rates, class, industry and exchange where resolved.
+  Read times differ. Unknown metadata stays visible. Asset denomination does
+  not measure business currency risk.
+- [ECB reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html)
+  Indicative display currency per account unit.
+  No transaction quotes or fees.
+- **SEC filings and issuer releases for AAPL, MSFT and NVDA**
+  Annual comparisons, margins, cash flow, share counts, dividends, borrowings,
+  selected Form 4 observations, two historical P/E observations, risks and
+  dated developments.
+  Earnings used for fiscal close P/E appeared later. No implied typical
+  valuation or insider sentiment.
+- **Dated issuer results and annual filings**
+  Selected annual financial changes, business models, risks and tests of the
+  investment thesis.
+  A company can have several listings. Coverage differs by issuer.
+- [SEC XBRL frames](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+  On-demand annual USD facts for matched NYSE and Nasdaq equities, including
+  net income, revenue, operating income, operating cash flow, assets and
+  liabilities when comparable.
+  Selected US GAAP tags only. Frames may include later revisions. No automatic
+  valuation or investment narrative.
+- **Issuer disclosures for IVV, IVW, IWB, SPY, VOO and QQQ**
+  Benchmark, fees, tracking difference and disclosed top holdings at 30
+  September 2026.
+  Partial look-through. Overlap sums the smaller weight of each shared company
+  on matching dates, combining Alphabet classes.
+- **BTC and ETH protocol and US trust filings**
+  Supply mechanics, trust flows and dated token price observations.
+  A trust's creations and redemptions cannot identify buyers or measure all
+  demand.
+- [Coin Metrics Community](https://community-api.coinmetrics.io/v4/)
+  Five years of completed UTC days requested for both assets, including USD
+  reference prices, supply, market cap, active addresses and transactions
+  where supplied.
+  [Non-commercial terms](https://creativecommons.org/licenses/by-nc/4.0/).
+  No verified realised price, MVRV or holder cohorts.
 
 The dated library in `src/intelligence-sources.js` links to underlying
 publications. It has no automatic updates. No broker holdings, file contents
@@ -138,7 +174,7 @@ spreads and sale costs remain unknown.
 Projections compound the assumed effective annual return at the selected
 frequency and add each future contribution at period end. FX stays fixed.
 The charts illustrate scenarios without predicting returns or placing orders.
-See the [visual and interaction guide](docs/designs/portfolio-intelligence/README.md).
+See the [original v1 design guide](docs/designs/portfolio-intelligence/README.md).
 
 ## Portfolio Completeness And Display Currency v1
 
@@ -155,9 +191,12 @@ silently collapse into one scope.
 Fields are independently available. Missing return cannot hide known margin;
 missing current native price cannot hide units or a supported opening rate. Why
 missing explains field-level omissions, invalid types, scopes, ambiguity,
-overflow and mixed-direction/zero-net semantics. Signed provider opening rates are direction-aware net rates, used only with
-appropriate evidence. Combined-copy and known zero relevant net rates stay unavailable; nonzero futures
-contracts and missing quantities alone do not erase independently supplied rates; no naive
+overflow and mixed-direction/zero-net semantics. Signed provider opening rates
+are direction-aware net rates, used only with
+appropriate evidence. Combined-copy and known zero relevant net rates stay
+unavailable; nonzero futures
+contracts and missing quantities alone do not erase independently supplied
+rates; no naive
 mixed-position average is invented. The
 raw provider ROE scale is contradictory in the specification; displayed P/L % is
 independently derived from validated return and positive margin.
@@ -172,8 +211,10 @@ quarantined. Source clocks without an explicit zone are null with reasons; they
 do not hide usable totals. Exported details cap at 1000 per row while counts and
 consistency use all validated source positions.
 
-Display currency is a labelled native select beside Environment, defaulting to
-the evidenced account currency. The server's public ECB reference-rate adapter
+The Display selector applies across Portfolio View. It prefers AUD when the
+current reference permits conversion, respects an explicit choice and falls
+back to the account currency if the preferred conversion is unavailable.
+The server's public ECB reference-rate adapter
 provides one validated EUR-basis snapshot. Supported account-money fields
 convert consistently using target-rate/source-rate; original amounts remain
 intact. Counts, quantities, percentages and native prices/charts are unchanged.
@@ -185,11 +226,10 @@ pending cash and mirror cash. Unknown native denomination is explicitly labelled
 portfolio currency never establishes candle currency. Currency/FX repaint preserves
 stale portfolio status and refresh restores scoped selection/focus.
 
-The compact Portfolio workspace places four money cards, visible indicative FX
-basis, partial/unknown coverage and collapsible cash statistics above full-width
-holdings. Local pagination starts at 25 rows. Open a holding by click, Enter,
-Space or the visible details command; its native dialog contains price/position
-facts and chart periods. Initial selection leaves the dialog closed. Escape or
+The compact Portfolio workspace places account totals, FX basis and coverage
+above paginated holdings. The inspector opens by mouse or keyboard and shows
+prices, positions and chart periods. Initial selection leaves the dialog
+closed. Escape or
 Close returns focus to the current scoped row or a visible fallback. Profile/tab
 changes close details; the three established tabs and generation guards remain.
 
@@ -209,10 +249,11 @@ repo-local docs links are compatibility paths and may point to another branch;
 they do not establish current contracts. The portable [design
 baton](docs/designs/2026-10-04-ui-presentation/README.md) remains here. The earlier
 [v1 baton](docs/designs/2026-10-04-portfolio-completeness-v1/README.md) is historical.
-Actual test/live acceptance and publication states are recorded in canonical validation; offline
-success does not establish live parity. Money Maker's separate research blockers
-are not blanket Dashboard blockers. No collection/training or producer change is
-included.
+For v1.1 acceptance criteria and source limitations, see
+`validation/2026-12-20-portfolio-v11.md` under the canonical project memory.
+The delivery report records the checks performed, private Demo assessment,
+review outcomes, CI and remote revisions. Offline success alone cannot
+establish live parity. Money Maker collection and training remain separate.
 
 ## Official eToro API Reference
 
@@ -299,13 +340,27 @@ account currency and are separate from native prices.
 
 ## Local Real/Demo Credentials
 
-Do not paste eToro keys into chat or commit them to the repo. Store your read-only named profiles at `${HOME}/.config/etoro/credentials.json`.
+Do not paste eToro keys into chat or commit them to the repo. Store your
+read-only named profiles at `${HOME}/.config/etoro/credentials.json`.
 
-The workspace uses explicit named profiles. A normal server reads no repo-local `.env` file and never sends credentials to the browser.
+The workspace uses explicit named profiles. A normal server reads no
+repo-local `.env` file and never sends credentials to the browser.
 
-The file declares the official base URL, a `real` or `demo` default, and a `profiles` object. Each configured profile contains its server-only eToro public API key and environment-specific user key. Create the containing directory with mode `0700` and the file with mode `0600`. Either profile may be omitted; an absent profile is shown as **not configured**. There is no fallback to the other profile. The following values are synthetic placeholders, not usable credentials:
+The file declares the official base URL, a `real` or `demo` default for
+unscoped generic reads, and a `profiles` object. Dashboard startup explicitly
+selects Demo. Each configured profile contains its server-only eToro public
+API key and environment-specific user key. Create the containing directory
+with mode `0700` and the file with mode `0600`. Either profile may be omitted;
+an absent profile is shown as **not configured**. There is no fallback to the
+other profile. The following values are synthetic placeholders, not usable
+credentials:
 
-The exported `migrateLegacyRealProfile` helper is deliberately value-blind. Use it only with the owner-only legacy source, preserve an existing differing profile, then run the normal-server Real identity, P&L, and portfolio smoke checks. Call its explicit source-removal callback only after those checks and a normal `npm run start` browser smoke succeed. Do not print, hash, or paste either source or destination value.
+The exported `migrateLegacyRealProfile` helper is deliberately value-blind.
+Use it only with the owner-only legacy source, preserve an existing differing
+profile, then run the normal-server Real identity, P&L, and portfolio smoke
+checks. Call its explicit source-removal callback only after those checks and
+a normal `npm run start` browser smoke succeed. Do not print, hash, or paste
+either source or destination value.
 
 ```json
 {
@@ -346,8 +401,11 @@ fetches:
 npm run start:offline
 ```
 
-Then open `http://localhost:4173`. The app also accepts `ETORO_CREDENTIALS_FILE` if you want a different credential path.
+Then open `http://localhost:4173`. The app also accepts
+`ETORO_CREDENTIALS_FILE` if you want a different credential path.
 
+Readiness uses `/api/etoro/profile-status` with exactly one explicit environment.
+The legacy `/api/etoro/status` accepts no parameters and checks Demo only.
 Generic read routes accept one `environment=real|demo` parameter and otherwise
 use `defaultEnvironment` (overridable with `ETORO_DEFAULT_ENVIRONMENT`). Explicit
 `/api/etoro/demo/*` read routes always use Demo and reject a conflicting
@@ -359,9 +417,15 @@ The server is intentionally loopback-only. Setting `HOST` to a LAN or public
 address fails closed because account-linked portfolio and watchlist reads do
 not yet have an authentication or secure-session boundary.
 
-Set `ENABLE_DEMO_TRADE_PREVIEW=true` only when you want the local server to validate and preview demo tickets. Preview responses are redacted and still do not place orders.
+Set `ENABLE_DEMO_TRADE_PREVIEW=true` only when you want the local server to
+validate and preview demo tickets. Preview responses are redacted and still do
+not place orders.
 
-Set `ETORO_READ_CACHE_TTL_MS` if local read-only provider calls need a different short success-cache window. The default is `15000` milliseconds and the maximum is `300000` milliseconds. Provider 429, timeout, and 5xx failures are negative-cached for a short server-memory backoff so repeated local refreshes do not storm the provider.
+Set `ETORO_READ_CACHE_TTL_MS` if local read-only provider calls need a
+different short success-cache window. The default is `15000` milliseconds and
+the maximum is `300000` milliseconds. Provider 429, timeout, and 5xx failures
+are negative-cached for a short server-memory backoff so repeated local
+refreshes do not storm the provider.
 
 Bot configuration at `${HOME}/.config/etoro-dashboard/bot-config.json` contains
 saved draft preferences. Saving strategy, budget or cadence choices does not
@@ -418,7 +482,8 @@ the operation ID is a UUID v4. Each accepted operation retains its original
 completion instead of appending another ledger record. Pending occurrences may
 need the producer's 300-second lease to expire before recovery. The bounded
 journal retains up to 256 operations and refuses further new identities at
-capacity. A first read initializes the adapter journal only in a pristine private root.
+capacity. A first read initializes the adapter journal only in a pristine
+private root.
 Keep the private journal, lease and ledger together: an established root with a
 missing journal refuses status and all actions without recreating identities or
 changing retained state. Deletion or corruption requires deliberate recovery.
@@ -449,27 +514,28 @@ deny eToro credentials and provider access.
 
 ## Open inside Yogi OS
 
-Start the eToro Dashboard with its Yogi OS origin explicitly enabled.
+Run the **Open Yogi OS** workspace task or the existing launcher.
+Select **eToro Dashboard**. Yogi OS starts the sibling dashboard on a private
+loopback port with one exact allowed parent origin. Quit closes its managed
+child. A second launch reopens the current session.
 
-```sh
-HOST=127.0.0.1 PORT=4173 ETORO_YOGI_OS_ORIGIN=http://127.0.0.1:8766 npm run start
-```
-
-Keep the server running and select **eToro Dashboard** in Yogi OS. If Yogi OS
-uses a custom port, substitute that port for `8766`. Use `npm run start:offline`
-in the same command for credential-free browser checks. Without
-`ETORO_YOGI_OS_ORIGIN`, the dashboard opens as a standalone page and blocks
-embedding.
+For offline inspection from the Yogi OS folder, use
+`python3 services/scheduled_jobs.py --open --offline`. A separately started
+standalone dashboard blocks embedding unless `ETORO_YOGI_OS_ORIGIN` specifies
+a trusted loopback origin. The managed launcher supplies its own origin.
 
 ## Goals
 
-- View portfolio, watchlist, market, and social-trading data through official eToro API endpoints.
+- View portfolio, watchlist, market, and social-trading data through official
+  eToro API endpoints.
 - Keep credentials and privileged API calls server-side.
 - Treat trading actions as opt-in, audited, and feature-gated.
-- Keep demo trade execution disabled until the ticket, confirmation, audit, and order-status flow are implemented.
+- Keep demo trade execution disabled until the ticket, confirmation, audit,
+  and order-status flow are implemented.
 - Keep strategy backtesting in Money Maker. Portfolio Intelligence supports
   descriptive instrument history without account persistence or execution.
-- Keep the repository safe to publish publicly by never committing secrets or private financial data.
+- Keep the repository safe to publish publicly by never committing secrets or
+  private financial data.
 
 ## Current Recommendation
 
@@ -480,15 +546,22 @@ Start with a read-only dashboard:
 1. Read-only default watchlist, exact instrument lookup, and batched rates.
 1. Selected-period market charts.
 1. Audit-safe export/reporting.
-1. Trading actions only after read-only flows, security checks, and confirmation UX are stable.
+1. Trading actions only after read-only flows, security checks, and
+   confirmation UX are stable.
 
 ## Security
 
-Prefer `${HOME}/.config/etoro/credentials.json` for local credentials. `.env.local` is ignored by Git but is not loaded by the normal server. Do not commit real `.env` files or credential JSON files.
+Prefer `${HOME}/.config/etoro/credentials.json` for local credentials.
+`.env.local` is ignored by Git but is not loaded by the normal server. Do not
+commit real `.env` files or credential JSON files.
 
-Credential rules and AI coding instructions live in `AGENTS.md`. Repository security policy lives in `SECURITY.md`.
+Credential rules and AI coding instructions live in `AGENTS.md`. Repository
+security policy lives in `SECURITY.md`.
 
-Incident review and durable bug-learning workflow lives in `docs/incidents/README.md` and `docs/memory/bug-learning.md`. New incident and qualifying bug lessons include transferability notes so the orchestrator can promote broadly useful learnings to workspace memory or affected repositories.
+Incident review and durable bug-learning workflow lives in
+`docs/incidents/README.md` and `docs/memory/bug-learning.md`. New incident and
+qualifying bug lessons include transferability notes so the orchestrator can
+promote broadly useful learnings to workspace memory or affected repositories.
 
 ## Validation And Producer Portability
 

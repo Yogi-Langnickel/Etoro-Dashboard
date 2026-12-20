@@ -8,7 +8,7 @@ const { display, breakdown, share, stress, lookThrough, compare } = globalThis.P
 
 test("AUD conversion uses units per EUR and never drops the denomination when FX is unknown", () => {
   const view = { accountCurrency: "USD" };
-  const fx = { rates: { EUR: 1, USD: 1.1, AUD: 1.65 }, rateDate: "2026-02-19" };
+  const fx = { freshness: "current", rates: { EUR: 1, USD: 1.1, AUD: 1.65 }, rateDate: "2026-02-19" };
   const shown = display(view, null, fx);
   assert.equal(shown.currency, "AUD");
   assert.match(shown.money(10), /AUD\s+15\.00/);
@@ -18,8 +18,25 @@ test("AUD conversion uses units per EUR and never drops the denomination when FX
   assert.equal(display(view, "USD", fx).rate, 1);
   assert.equal(display(view, "EUR", fx).rate, 1 / 1.1);
   assert.match(display(view, null, null).basis, /AUD FX unavailable.*USD/);
-  assert.equal(display(view, "JPY", fx).currency, "USD");
+  assert.equal(display(view, "JPY", fx).currency, "JPY");
+  assert.equal(display(view, "JPY", fx).money(10), "—");
+  assert.equal(display(view, "AUD", null).rate, null);
+  assert.equal(display(view, null, null).currency, "USD");
   assert.equal(display({ currency: "AUD" }, null, null).currency, "AUD");
+});
+
+test("only explicit GBX assets derive pence from validated current ECB pounds without mutating FX", () => {
+  const view = { accountCurrency: "USD", instruments: [{ assetCurrency: "GBX" }] };
+  const fx = { freshness: "current", source: "ECB", basis: "units-per-EUR", rates: { GBP: .8, AUD: 1.6, USD: 1.2 } };
+  const shown = display(view, "AUD", fx);
+  assert.equal(250 * shown.rates.AUD / shown.rates.GBX, 5);
+  assert.equal(fx.rates.GBX, undefined);
+  assert.equal(display({ ...view, instruments: [{ symbol: "SYN.L", assetCurrency: "GBP" }] }, "AUD", fx).rates.GBX, undefined);
+  for (const invalid of [null, { ...fx, freshness: "stale" }, { ...fx, basis: "inverse" },
+    ...[null, "1", 0, -1, Infinity].map(GBP => ({ ...fx, rates: { ...fx.rates, GBP } })),
+    { ...fx, rates: { ...fx.rates, GBX: .8 } }]) {
+    assert.equal(display(view, "AUD", invalid).rates?.GBX, undefined);
+  }
 });
 
 test("market share uses positive account equity only and never renormalises partial holdings", () => {
@@ -116,28 +133,32 @@ test("account views clear in place and age without destroying an edited simulati
     if (!nodes.has(id)) nodes.set(id, node());
     return nodes.get(id);
   } };
-  let resets = 0, asOf = null;
+  let resets = 0, asOf = null, historyRechecks = 0;
   const env = {
-    PortfolioResearch: { describe: () => ({}), reset() { resets += 1; } },
-    PortfolioHistory: { describe: () => ({ asOf }), reset() {}, render(root, ctx) { root.append(ctx); } },
+    PortfolioResearch: { describe: row => ({ summary: row.symbol === "SYN" ? "Listing conflict" : "Confirm identity in Research" }), reset() { resets += 1; } },
+    PortfolioHistory: { describe: () => ({ asOf }), reset() {}, render(root, ctx) { root.append(ctx); return () => { historyRechecks++; }; } },
     PortfolioSimulator: { marketValue: () => null, equity: () => 100,
       quote: () => ({ price: null, label: "Future quote · 2090-01-01T00:00:00.000Z" }),
       render(root, ctx) { root.append(ctx); } },
   };
   const api = Function("globalThis", "document", script + "\nreturn globalThis.PortfolioIntelligence;")(env, document);
   const row = { scope: "direct", symbol: "SYN", displayName: "Synthetic" };
-  const second = { ...row, symbol: "SECOND", currentPrice: 110 };
+  const second = { ...row, symbol: "SECOND", currentPrice: 110, assetCurrency: "USD", averageOpenPrice: 12.3456789, investedValue: 1200 };
   const snap = { state: "current", fx: null, preferred: null, view: {
     instruments: [row, second], environment: "real", currency: "USD", cache: { expiresAt: "2099-01-01T00:00:00Z" },
   } };
   api.sync(snap);
-  const panel = nodes.get("portfolio-intelligence"), content = nodes.get("intelligence-content");
-  assert.equal(content.children.length, 0);
-  panel.open = true;
+  const content = nodes.get("intelligence-content");
+  assert.equal(content.children[3].children[0].children[1].children.length, 2);
+  assert.equal(content.children[3].children[0].children[1].children[0].children[4].children[0].textContent, "Listing conflict");
+  assert.equal(nodes.get("intelligence-picker").hidden, true);
   api.open("history", row);
   const pendingHistory = content.children[0];
   api.open("history", second);
   const loading = content.children[0];
+  pendingHistory.refresh("filings");
+  assert.equal(historyRechecks, 1);
+  assert.equal(content.children[0], loading);
   pendingHistory.refresh();
   assert.notEqual(content.children[0], loading);
   assert.equal(content.children[0].row, second);
@@ -151,20 +172,29 @@ test("account views clear in place and age without destroying an edited simulati
   assert.equal(input.value, "SECOND");
   const body = content.children[3].children[0].children[1];
   assert.equal(body.children.length, 1);
-  assert.equal(body.children[0].children[13].children[0], asOf);
-  const quote = body.children[0].children[6].children[0];
+  assert.equal(body.children[0].children.length, 6);
+  const evidence = body.children[0].children[4].children[0];
+  assert.equal(evidence.textContent, "Confirm identity in Research");
+  assert.equal(evidence.children[0].textContent, "History to " + asOf);
+  const metrics = evidence.children[1].children[1].children;
+  assert.deepEqual(metrics[0].children.map(item => item.textContent), ["Opening rate", "USD 12.3456789"]);
+  assert.deepEqual(metrics[1].children.map(item => item.textContent), ["Margin", "USD 1,200.00"]);
+  const quote = body.children[0].children[2].children[0];
   assert.equal(quote.textContent, "—");
-  assert.match(quote.children[0].textContent, /Future quote.*2090/);
+  assert.match(quote.children[0].title, /Future quote.*2090/);
   api.open("simulator", row);
   const previous = content.children[0];
   assert.equal(previous.isStale(), false);
+  pendingHistory.refresh("filings");
+  assert.equal(content.children[0], previous);
+  assert.equal(historyRechecks, 1);
   pendingHistory.refresh();
   assert.equal(content.children[0], previous);
   api.sync({ ...snap, state: "expired" });
   assert.equal(content.children[0], previous);
   assert.equal(previous.isStale(), true);
   assert.match(nodes.get("intelligence-source").textContent, /expired/);
-  api.sync({ ...snap, fx: { rates: { USD: 1, AUD: 1.55 } } });
+  api.sync({ ...snap, fx: { freshness: "current", rates: { USD: 1, AUD: 1.55 } } });
   assert.notEqual(content.children[0], previous);
   assert.equal(content.children[0].currency, "AUD");
   api.reset();

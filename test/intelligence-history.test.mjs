@@ -113,7 +113,7 @@ test("drawdown, adjacent log volatility, sparse and incompatible pairs, constant
   assert.equal(correlate(a, series(b.prices.map((p, i) => i <= 19 ? p : null))).r, null);
 });
 
-test("local issuer input requires matching digest, explicit calendar, chronological rows and known adjustment", async () => {
+function localFiles() {
   const file = (name, text) => ({ name, size: text.length, arrayBuffer: async () => new TextEncoder().encode(text).buffer });
   const csv = "date,close,volume\n2026-01-01,15,\n2026-01-03,12,1";
   const vintage = "2026-01-03T21:00:00Z";
@@ -125,6 +125,11 @@ test("local issuer input requires matching digest, explicit calendar, chronologi
       price_basis: "split_adjusted", volume_basis: "unknown", raw_close_basis: "unknown", calendar_id: "test", ...patch }] })),
     file("AAA.csv", content)
   ];
+  return { files, csv };
+}
+
+test("local issuer input requires matching digest, explicit calendar, chronological rows and known adjustment", async () => {
+  const { files, csv } = localFiles();
   const [item] = await localSeries(files());
   assert.equal(item.count, 0);
   assert.equal(item.observed, 2);
@@ -138,14 +143,89 @@ test("local issuer input requires matching digest, explicit calendar, chronologi
 
 
 test("local listing confirmation rejects conflicting venue, denomination, class and unresolved identity", () => {
-  const { compatible } = sandbox.PortfolioHistory;
+  const context = { PortfolioResearch: { listing: () => null } };
+  runInNewContext(source, context);
+  const { compatible } = context.PortfolioHistory;
   const input = { symbol: "AAA", exchange: "XNAS", currency: "USD" };
   const row = { symbol: "AAA", assetCurrency: "USD", assetClass: "Equity", exchangeName: "Nasdaq" };
   assert.equal(compatible(row, input), true);
   for (const patch of [{ symbol: "ZZZ" }, { assetCurrency: "AUD" }, { exchangeName: "NYSE" }, { assetClass: "Crypto" },
     { fieldReasons: { symbol: "Missing" } }]) assert.equal(compatible({ ...row, ...patch }, input), false);
-  sandbox.PortfolioSources = { equities: [{ symbol: "AAA", exchange: "NYSE Arca", assetClass: "Equity" }] };
+  context.PortfolioResearch.listing = () => ({ exchange: "NYSE Arca", assetClass: "Equity" });
   assert.equal(compatible({ ...row, exchangeName: null }, input), false);
+});
+
+test("local histories respect the same issuer, fund and SEC conflicts as Research", async () => {
+  let refresh;
+  const item = { name: "Sample", exchange: "Nasdaq", cik: 888888, earlier: null,
+    latest: { accession: "0000000001-25-000001", start: "2025-01-01", end: "2025-12-31", amounts: { net: 123 } } };
+  const context = {
+    AbortController,
+    document: { createElement: () => ({ append() {}, setAttribute() {}, addEventListener(_, fn) { refresh = fn; } }) },
+    fetch: async () => Response.json({ ok: true, data: { source: "SEC XBRL frames", year: 2025, missing: 0,
+      receivedAt: "2026-05-01T00:00:00.000Z", rows: [{ ...item, symbol: "AMD" }, { ...item, symbol: "SYN", cik: 222, exchange: "NYSE" }] } }),
+  };
+  for (const name of ["sources", "research"]) {
+    runInNewContext(await readFile(new URL("../src/intelligence-" + name + ".js", import.meta.url), "utf8"), context);
+  }
+  runInNewContext(source, context);
+  const { compatible } = context.PortfolioHistory;
+  const match = (symbol, exchange, row = {}, currency = "USD") => compatible({ symbol, ...row }, { symbol, exchange, currency });
+  for (const [symbol, mic, assetClass] of [["AMD", "XNAS", "Equity"], ["GLD", "ARCX", "ETF"]]) {
+    assert.equal(match(symbol, "XNYS"), false);
+    assert.equal(match(symbol, mic), true);
+    assert.equal(match(symbol, mic, { assetClass, exchangeName: mic }), true);
+    assert.equal(match(symbol, mic, { assetClass: assetClass === "ETF" ? "Equity" : "ETF" }), false);
+    assert.equal(match(symbol, mic, { exchangeName: "NYSE" }), false);
+    assert.equal(match(symbol, mic, {}, "AUD"), false);
+  }
+  context.PortfolioResearch.refreshControl({ append() {} }, () => {});
+  await refresh();
+  assert.equal(match("AMD", "XNAS"), false, "SEC identifier contradicts the included issuer");
+  assert.equal(match("SYN", "XNAS"), false);
+  assert.equal(match("SYN", "XNYS"), true);
+  assert.equal(match("SYN", "XNYS", { assetClass: "ETF" }), false);
+});
+
+test("a later listing conflict retracts accepted diagnostics without replacing broker controls", async () => {
+  const nodes = [];
+  function createElement() {
+    const el = {
+      dataset: {}, classList: { add() {} }, append() {}, replaceChildren() {}, setAttribute() {},
+      addEventListener(name, fn) { this[name] = fn; }
+    };
+    nodes.push(el);
+    return el;
+  }
+  let listing = null;
+  const context = {
+    AbortController, TextDecoder, crypto: webcrypto,
+    document: { createElement, createElementNS: createElement },
+    PortfolioResearch: { describe: () => ({}), listing: () => listing },
+    loadHoldingHistory: () => assert.fail("must require a deliberate chart read"),
+  };
+  runInNewContext(source, context);
+  const api = context.PortfolioHistory;
+  const row = { symbol: "AAA", assetClass: "Equity" };
+  let refreshes = 0, finish;
+  const ready = new Promise(resolve => { finish = resolve; });
+  const mount = () => api.render(createElement(), { row, refresh() { if (++refreshes === 2) finish(); } });
+  mount();
+  const picker = nodes.find(node => node.type === "file");
+  picker.files = localFiles().files();
+  picker.change();
+  await ready;
+  const recheck = mount();
+  nodes.find(node => node.textContent?.startsWith("Confirm same equity")).click();
+  assert.equal(api.describe(row).asOf, "2026-01-03");
+  const chartCount = () => nodes.filter(node => node.textContent === "eToro chart").length;
+  const before = chartCount();
+  listing = { conflict: true };
+  recheck();
+  assert.ok(nodes.some(node => node.textContent?.startsWith("Local series excluded")));
+  assert.equal(chartCount(), before);
+  listing = null;
+  assert.equal(api.describe(row).asOf, null, "require fresh confirmation after a known conflict");
 });
 
 test("profile reset invalidates pending success and failure, failed retry removes price evidence", async () => {
@@ -187,4 +267,49 @@ test("profile reset invalidates pending success and failure, failed retry remove
   finish(new Response(null, { status: 429 }));
   await retry;
   assert.equal(api.describe(row).momentum, null);
+});
+
+test("broker charts are deliberate, isolated from diagnostics and reject late results and failures", async () => {
+  const elements = [];
+  const clicks = new Map();
+  let resolve, reject, calls = 0;
+  const row = { symbol: "AAA", assetClass: "Equity" };
+  const context = {
+    loadHoldingHistory(holding, period) {
+      assert.equal(holding, row);
+      assert.equal(period, "1y");
+      calls++;
+      return new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    },
+    document: { createElement: () => {
+      const el = {
+        append() {}, setAttribute(name, value) { this[name] = value; }, replaceChildren() {}, isConnected: true,
+        addEventListener(type, handler) { if (type === "click") clicks.set(this.textContent, handler); }
+      };
+      elements.push(el);
+      return el;
+    } }
+  };
+  runInNewContext(source, context);
+  const api = context.PortfolioHistory;
+  api.render({ replaceChildren() {} }, { row });
+  assert.equal(calls, 0);
+  const load = clicks.get("1 year");
+  const control = elements.find(el => el.textContent === "1 year");
+  const limited = load();
+  assert.equal(control["aria-disabled"], "true");
+  assert.ok(!control.disabled, "loading should retain keyboard focus");
+  await clicks.get("1 month")();
+  assert.equal(calls, 1);
+  reject({ status: 429 });
+  await limited;
+  assert.equal(control["aria-disabled"], "false");
+  assert.ok(elements.some(el => /Rate limited/.test(el.textContent)));
+  const late = load();
+  api.reset();
+  resolve({ points: [{ at: "2026-01-01T00:00:00.000Z", close: 90 }], cache: { state: "stale" } });
+  await late;
+  assert.equal(calls, 2);
+  assert.equal(elements.some(el => /one observation/.test(el.textContent)), false);
+  assert.equal(api.describe(row).asOf, null);
 });

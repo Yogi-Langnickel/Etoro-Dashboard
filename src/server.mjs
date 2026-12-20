@@ -1,4 +1,6 @@
 import { createEcbReferenceAdapter } from "./ecb-fx.mjs";
+import { denyOfflineProviderFetch, loadOfflineEtoroConfig } from "./offline-config.mjs";
+import { createAnnualFactsReader } from "./annual-facts.mjs";
 import { createCryptoHistory } from "./coinmetrics.mjs";
 import { createMoneyMakerAdapter, BOT_CAPABILITY_REGISTRY, OfflineOperationError } from "./money-maker-adapter.mjs";
 import { createServer as createHttpServer } from "node:http";
@@ -54,12 +56,15 @@ const STATIC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 const DEFAULT_PORT = 4173;
 const publicFxReference = createEcbReferenceAdapter();
 const publicCryptoHistory = createCryptoHistory();
+const publicAnnualFacts = createAnnualFactsReader();
 
 export const INTERNAL_API_ROUTES = Object.freeze([
   "/api/health",
   "/api/fx/reference",
   "/api/research/crypto-history",
+  "/api/research/annual-facts",
   "/api/etoro/status",
+  "/api/etoro/profile-status",
   "/api/etoro/identity",
   "/api/etoro/demo/pnl",
   "/api/etoro/demo/portfolio",
@@ -607,16 +612,22 @@ async function handleApiRoute(pathname, response, options) {
     return;
   }
 
-  if (pathname === "/api/research/crypto-history") {
-    if (options.searchParams.size) {
+  if (pathname === "/api/research/crypto-history" || pathname === "/api/research/annual-facts") {
+    const annual = pathname === "/api/research/annual-facts";
+    if (options.searchParams.size || getRequestHeader(options.request, "transfer-encoding") ||
+        Number(getRequestHeader(options.request, "content-length") ?? "0") !== 0 || options.request.body) {
       sendJson(response, 400, { ok: false, error: { code: "NO_QUERY_ALLOWED" } });
       return;
     }
     try {
-      sendJson(response, 200, { ok: true, data: await (options.fetchCryptoHistory ?? publicCryptoHistory)() });
+      // The managed offline runner may predate individual public adapters.
+      if (loadConfig === loadOfflineEtoroConfig || fetchEndpoint === denyOfflineProviderFetch) await denyOfflineProviderFetch();
+      const read = annual ? options.fetchAnnualFacts ?? publicAnnualFacts : options.fetchCryptoHistory ?? publicCryptoHistory;
+      sendJson(response, 200, { ok: true, data: await read() });
     } catch (error) {
       const limited = error?.status === 429;
-      sendJson(response, limited ? 429 : 503, { ok: false, error: { code: limited ? "HISTORY_RATE_LIMITED" : "HISTORY_UNAVAILABLE" } });
+      const code = (annual ? "FACTS" : "HISTORY") + (limited ? "_RATE_LIMITED" : "_UNAVAILABLE");
+      sendJson(response, limited ? 429 : 503, { ok: false, error: { code } });
     }
     return;
   }
@@ -652,17 +663,25 @@ async function handleApiRoute(pathname, response, options) {
       else await handleBotConfigRead(response, options);
       return;
     }
-    const config = await getConfig(loadConfig);
-
-    if (pathname === "/api/etoro/status") {
-      const readiness = await Promise.all(ETORO_ENVIRONMENTS.map((environment) =>
-        profileReadiness(environment, config, providerCache, fetchEndpoint),
-      ));
+    // A new path fails closed even if a pre-upgrade server serves updated JS.
+    // Legacy clients start on Demo, regardless of the configured default.
+    if (pathname === "/api/etoro/status" || pathname === "/api/etoro/profile-status") {
+      const legacy = pathname === "/api/etoro/status";
+      const environment = requestedEnvironment(options.searchParams, legacy ? "demo" : null);
+      if (options.searchParams.size !== (legacy ? 0 : 1)) {
+        sendJson(response, 400, { ok: false, error: { code: "ETORO_INVALID_ENVIRONMENT" } });
+        return;
+      }
+      const config = await getConfig(loadConfig);
+      const status = publicCredentialStatus(config);
+      const readiness = await profileReadiness(environment, config, providerCache, fetchEndpoint);
       sendJson(response, 200, {
         ok: true,
         mode: "read-only",
-        credentialStatus: publicCredentialStatus(config),
-        profileReadiness: Object.fromEntries(readiness.map(({ environment, state }) => [environment, state])),
+        credentialStatus: { ...status, defaultEnvironment: environment, configured: status.profiles[environment].configured },
+        profileReadiness: Object.fromEntries(ETORO_ENVIRONMENTS.map(name => [name,
+          name === environment ? readiness.state : status.profiles[name].configured ? "unchecked" : "not-configured",
+        ])),
         cachePolicy: readOnlyCachePolicy(config),
         provider: {
           endpointDetails: "server-only",
@@ -673,6 +692,7 @@ async function handleApiRoute(pathname, response, options) {
       return;
     }
 
+    const config = await getConfig(loadConfig);
     if (pathname === "/api/etoro/demo/trading/status") {
       sendJson(response, 200, {
         ok: true,

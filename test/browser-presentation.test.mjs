@@ -53,7 +53,7 @@ async function workspace(fetchImpl) {
 
 test("presentation keeps portfolio freshness, latest-read category, retained coverage and source clocks separate", async () => {
   const { api, document, clock } = await workspace(); const dto = payload({ partial: true }); api.renderProviderPortfolio(dto);
-  assert.match(document.getElementById("workspace-banner-title").textContent, /Portfolio data.*incomplete/);
+  assert.match(document.getElementById("workspace-banner-title").textContent, /Portfolio data.*Partial coverage/);
   const before = document.getElementById("portfolio-freshness").textContent;
   api.renderPortfolioReadFailure({ payload: { error: { status: 403 } } });
   assert.match(document.getElementById("workspace-banner-title").textContent, /Connection not authorized/);
@@ -92,7 +92,7 @@ test("delayed retries present the active request first and previous timeout as h
     let finish; const pending = new Promise((resolve) => { finish = resolve; }); const dto = payload({ partial: true });
     const { api, document } = await workspace(async (url) => {
       if (url === "/api/health") return pending;
-      if (url === "/api/etoro/status") return { ok: true, json: async () => ({ ok: true, credentialStatus: { defaultEnvironment: "real", profiles: { real: { state: "ready" } } }, profileReadiness: { real: "ready" } }) };
+      if (url === "/api/etoro/profile-status?environment=real") return { ok: true, json: async () => ({ ok: true, credentialStatus: { defaultEnvironment: "real", profiles: { real: { state: "ready" } } }, profileReadiness: { real: "ready" } }) };
       if (url.startsWith("/api/etoro/portfolio")) return { ok: true, json: async () => dto };
       throw new Error("Synthetic optional FX unavailable");
     });

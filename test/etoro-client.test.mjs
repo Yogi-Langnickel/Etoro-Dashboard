@@ -719,3 +719,19 @@ test("fetchReadOnlyEndpoint rejects credentialed or path-scoped base URLs before
     assert.equal(fetchCalled, false, baseUrl);
   }
 });
+
+test("portfolio metadata accepts either industry key and rejects conflicting or malformed spellings", () => {
+  const industry = fields => READ_ONLY_ENDPOINTS.portfolioMetadata.normalize({
+    instrumentDisplayDatas: [{ instrumentID: 1, symbolFull: "SYN", ...fields }]
+  }, { instrumentIds: [1] }).instruments[0].industryKey;
+  assert.equal(industry({ stocksIndustryId: 21 }), 21);
+  assert.equal(industry({ stocksIndustryID: 21 }), 21);
+  assert.equal(industry({ stocksIndustryID: 21, stocksIndustryId: 21 }), 21);
+  assert.equal(industry({}), null);
+  for (const invalid of [null, 0, -1, 1.5, 2147483648, "21", false]) {
+    assert.equal(industry({ stocksIndustryID: invalid }), null);
+    assert.equal(industry({ stocksIndustryID: invalid, stocksIndustryId: 21 }), null);
+    assert.equal(industry({ stocksIndustryID: 21, stocksIndustryId: invalid }), null);
+  }
+  assert.equal(industry({ stocksIndustryID: 21, stocksIndustryId: 22 }), null);
+});
