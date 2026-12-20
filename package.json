@@ -21,5 +21,8 @@
     "dashboard",
     "finance"
   ],
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "dependencies": {
+    "hyparquet": "1.35.2"
+  }
 }

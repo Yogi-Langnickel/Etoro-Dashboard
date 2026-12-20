@@ -73,9 +73,9 @@
     check(exact(payload, ["ok", "data"]) && payload.ok === true &&
       exact(payload.data, ["start", "end", "assets", "receivedAt", "limited", "failed"]));
     check(typeof payload.data.limited === "boolean" && Number.isInteger(payload.data.failed) &&
-      payload.data.failed >= (payload.data.limited ? 1 : 0) && payload.data.failed < 3);
+      payload.data.failed >= (payload.data.limited ? 1 : 0) && payload.data.failed < 6);
     const { start, end, assets, receivedAt } = payload.data;
-    check(validDate(start) && validDate(end) && start < end && Date.parse(end) - Date.parse(start) <= 1830 * DAY);
+    check(validDate(start) && validDate(end) && start < end && Date.parse(end) - Date.parse(start) <= 3655 * DAY);
     check(typeof receivedAt === "string" && numeric(Date.parse(receivedAt)) && new Date(receivedAt).toISOString() === receivedAt &&
       end < receivedAt.slice(0, 10) && Date.parse(receivedAt) <= Date.now() + 60000 && exact(assets, [...tokens.keys()]));
     const dates = [];
@@ -172,6 +172,10 @@
   let cryptoSeries = [], retained = [], local = [], matches = new WeakMap(), generation = 0, active = null, notice = "";
   function reset() {
     generation++;
+    fxRequest?.abort();
+    fxRequest = null;
+    archive = null;
+    fxNotice = "";
     active?.abort();
     active = null;
     cryptoSeries = [];
@@ -321,6 +325,142 @@
     root.append(chart);
   }
 
+  // Each endpoint uses its own indicative cross. No interpolation, current
+  // FX, assumed execution time, or conversion of undated reporting months.
+  let archive = null, fxRequest = null, fxNotice = "";
+  const fxStatus = () => fxNotice || "Load historical FX in Coverage.";
+  const fxSource = "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html";
+  const fxDay = date => ![0, 6].includes(new Date(date).getUTCDay()) &&
+    !["01-01", "05-01", "12-25", "12-26"].includes(date.slice(5));
+  function readArchive(payload) {
+    check(exact(payload, ["ok", "data"]) && payload.ok === true &&
+      exact(payload.data, ["source", "basis", "receivedAt", "expected", "rows"]));
+    const { source, basis, receivedAt, expected, rows } = payload.data;
+    check(source === "ECB" && basis === "units-per-EUR" && validDate(expected) &&
+      typeof receivedAt === "string" && numeric(Date.parse(receivedAt)) && new Date(receivedAt).toISOString() === receivedAt &&
+      Date.parse(receivedAt) <= Date.now() + 60000 && expected <= receivedAt.slice(0, 10) &&
+      Array.isArray(rows) && rows.length >= 2 && rows.length <= 6500);
+    const quotes = new Map();
+    let previous;
+    for (const row of rows) {
+      check(exact(row, ["date", "rates"]) && validDate(row.date) && fxDay(row.date) &&
+        row.date >= "2010-01-01" && row.date <= receivedAt.slice(0, 10) && (!previous || row.date < previous) &&
+        row.rates && typeof row.rates === "object" && !Array.isArray(row.rates));
+      for (const [code, value] of Object.entries(row.rates)) {
+        check(["AUD", "USD", "GBP", "CHF", "JPY", "CAD", "NZD"].includes(code) && positive(value) && value <= 1e9);
+      }
+      previous = row.date;
+      quotes.set(row.date, { ...row.rates, EUR: 1 });
+    }
+    return { quotes, receivedAt, expected, last: rows[0].date };
+  }
+  function rateAt(date, currency) {
+    if (!validDate(date) || date >= iso(Date.now())) return null;
+    if (currency === "AUD") return { date, rate: 1 };
+    // Only weekends and fixed TARGET closures can move this date. A missing
+    // publication (including a movable holiday) makes this endpoint unavailable.
+    while (!fxDay(date)) date = iso(Date.parse(date) - DAY);
+    const rates = archive?.quotes.get(date);
+    const code = currency === "GBX" ? "GBP" : currency;
+    if (!positive(rates?.AUD) || !positive(rates?.[code])) return null;
+    const rate = rates.AUD / rates[code] / (currency === "GBX" ? 100 : 1);
+    return positive(rate) ? { date, rate } : null;
+  }
+  function attribution(from, to, first, last, currency) {
+    if (!positive(first) || !positive(last) || from >= to) return null;
+    const start = rateAt(from, currency), end = rateAt(to, currency);
+    if (!start || !end) return null;
+    const asset = (last / first - 1) * 100, fx = (end.rate / start.rate - 1) * 100;
+    const interaction = asset * fx / 100;
+    const aud = (last * end.rate / (first * start.rate) - 1) * 100;
+    if (![asset, fx, interaction, aud].every(numeric)) return null;
+    return { asset, fx, interaction, aud, from, to, startRate: start.rate, endRate: end.rate,
+      startDate: start.date, endDate: end.date };
+  }
+  function audPerformance(performance, column = 1) {
+    const rows = performance?.rows;
+    if (!Array.isArray(rows) || rows.length < 2 || !rows.every(([date], i) =>
+      validDate(date) && (!i || date > rows[i - 1][0]))) return null;
+    return attribution(rows[0][0], rows.at(-1)[0], rows[0][column], rows.at(-1)[column], "USD");
+  }
+  function audTrailing(series, months) {
+    const window = trailing(series, months);
+    if (!window) return null;
+    return attribution(window.from, window.to, series.prices[series.dates.indexOf(window.from)],
+      series.prices.at(-1), series.currency);
+  }
+  function attributionNotes(root, currency) {
+    root.append(note("AUD return = asset return + currency return + their interaction (asset × currency in decimals). Rounding can affect displayed totals."));
+    if (currency === "AUD") return root.append(note("AUD listing. No FX conversion."));
+    root.append(note("Calculated from ECB reference rates, AUD per EUR ÷ " + currency +
+      " per EUR. Indicative only, generally published around 16:00 CET. Uses completed calendar dates, stepping back only over weekends and fixed TARGET holidays. Missing dates or currencies stay unavailable. Rates and market closes are not simultaneous. No fees, tax or account performance."),
+      note(fxStatus()), link("ECB reference rates", fxSource));
+  }
+  function rateLabel(value, start) {
+    return value ? (start ? value.startDate : value.endDate) + " · " + format(start ? value.startRate : value.endRate) : "—";
+  }
+  function issuerPanel(panel, performance) {
+    const result = audPerformance(performance);
+    if (!result) {
+      panel.append(note(performance.rows.some(([d]) => !validDate(d)) ?
+        "AUD return unavailable. These issuer periods omit exact dates." :
+        "AUD return needs compatible dated FX. " + fxStatus()));
+      return;
+    }
+    const detail = node("details", undefined, "pi-history");
+    const benchmark = audPerformance(performance, 2);
+    detail.append(node("summary", "Issuer return in AUD " + pct(result.aud) + " · " + performance.benchmark + " " + pct(benchmark?.aud)),
+      note("Retrospective conversion of the USD total-return index on the published reporting dates. " +
+        "FX movement " + pct(result.fx) + " · interaction " + pct(result.interaction) + "."));
+    const [base] = performance.rows;
+    table(detail, "Issuer total return from " + result.from, ["Period", "ECB date · AUD/USD", "USD", "FX", "Interaction", "AUD", "Benchmark AUD"],
+      performance.rows.slice(1).map(([date, price, index]) => {
+        const change = attribution(base[0], date, base[1], price, "USD");
+        return [date, rateLabel(change, false), pct(change?.asset), pct(change?.fx), pct(change?.interaction),
+          pct(change?.aud), pct(attribution(base[0], date, base[2], index, "USD")?.aud)];
+      }));
+    detail.append(note("Base date " + result.from + " · ECB date and AUD per USD " + rateLabel(result, true)));
+    attributionNotes(detail, "USD");
+    panel.append(detail);
+  }
+  async function loadFx(ctx) {
+    if (fxRequest) return;
+    const request = new AbortController();
+    fxRequest = request;
+    fxNotice = "Loading historical ECB rates…";
+    ctx.refresh("fx");
+    try {
+      const response = await fetch("/api/research/fx-history", { method: "GET", credentials: "omit",
+        signal: request.signal, redirect: "error", cache: "no-store" });
+      if (!response.ok) throw new Error("No rates", { cause: response.status });
+      const result = readArchive(await response.json());
+      if (fxRequest !== request) return;
+      archive = result;
+      fxNotice = (result.last < result.expected ? "Stale · " : "") + "ECB · " + result.quotes.size +
+        " dates through " + result.last + " · fetched " + result.receivedAt.slice(0, 16).replace("T", " ") + " UTC";
+    } catch (error) {
+      if (fxRequest === request) fxNotice = (error.cause === 429 ? "ECB rate limited. Retry later." : "Historical FX unavailable.") +
+        (archive ? " Stale ECB evidence retained through " + archive.last + " · fetched " + archive.receivedAt : "");
+    } finally {
+      if (fxRequest === request) { fxRequest = null; ctx.refresh("fx"); }
+    }
+  }
+  function fxControl(root, ctx) {
+    const box = node("div", undefined, "research-refresh");
+    const run = button("Load historical FX", () => loadFx(ctx));
+    run.className = "icon-button";
+    const status = note("");
+    status.setAttribute("role", "status");
+    const update = () => {
+      run.setAttribute("aria-disabled", String(Boolean(fxRequest)));
+      status.textContent = fxNotice || "ECB · indicative AUD returns for dated histories";
+    };
+    update();
+    box.append(run, status);
+    root.append(box);
+    return { run, update };
+  }
+
   function comparisons(root, list) {
     if (list.length < 2) { root.append(note("Two comparable series are required for correlations.")); return; }
     root.append(node("h3", "Daily correlation"), note("Pearson r on identical adjacent log returns. Blue indicates positive and amber negative. Brighter bands begin at absolute correlations of 0.40, 0.60 and 0.80. A dash means incompatible inputs, fewer than 20 shared returns or effectively zero variance. Samples may differ."));
@@ -361,20 +501,27 @@
     root.append(chart);
   }
 
+  // Clamp to the last valid day while preserving the UTC time of day.
+  function monthsBefore(to, months) {
+    const date = new Date(to), day = date.getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() - months, 1);
+    date.setUTCDate(Math.min(day, new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()));
+    return date.getTime();
+  }
+
+  // A public token can have less history than the common requested calendar.
+  // Never shorten fixed horizons, hide gaps or infer a token's launch date.
+  const observedStart = s => s.records && s.exchange === "Coin Metrics" && s.basis === "PriceUSD"
+    ? s.prices.findIndex(positive) : 0;
+
   // Trailing calendar periods end at the last expected session. Never
   // move an endpoint to conceal an absent price. Equities use the supplied
   // expected session on or immediately before the calendar anniversary.
   function trailing(s, months) {
     const { dates, prices } = s;
     const to = dates.at(-1);
-    let start = 0;
-    if (months) {
-      const date = new Date(to), day = date.getUTCDate();
-      date.setUTCMonth(date.getUTCMonth() - months, 1);
-      date.setUTCDate(Math.min(day, new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()));
-      const anchor = iso(date);
-      start = dates.findLastIndex(d => d <= anchor);
-    }
+    const anchor = months ? iso(monthsBefore(to, months)) : null;
+    const start = months ? dates.findLastIndex(d => d <= anchor) : observedStart(s);
     if (start < 0 || start >= dates.length - 1 || !prices.slice(start).every(positive)) return null;
     const from = dates[start], days = (Date.parse(to) - Date.parse(from)) / DAY;
     const rate = (prices.at(-1) / prices[start]) ** (365.2425 / days);
@@ -382,7 +529,7 @@
       annual: days >= 365 && numeric(rate) && numeric(rate * 100) ? (rate - 1) * 100 : null };
   }
   function recovery(s) {
-    if (!numeric(s.maxDrawdown) || s.maxDrawdown >= 0 || !s.prices.every(positive)) return null;
+    if (!numeric(s.maxDrawdown) || s.maxDrawdown >= 0 || !s.prices.slice(observedStart(s)).every(positive)) return null;
     const low = s.drawdowns.indexOf(s.maxDrawdown);
     const peak = s.drawdowns.lastIndexOf(0, low);
     const index = s.prices.findIndex((price, i) => i > low && price >= s.prices[peak]);
@@ -404,10 +551,22 @@
     detail.append(node("summary", heading + " by period · " + s.currency),
       note("End ÷ start − 1. Annualised over at least 365 days using 365.2425 days per year. Uses the expected session on or before each anniversary. Gaps and short histories show a dash. " +
         (total ? "Local total-return adjustment as declared." : "Excludes distributions.")));
+    if (observedStart(s) > 0) detail.append(note("Requested " + s.dates[0] + " to " + s.dates.at(-1) +
+      ". Max and recovery start at the first observed Coin Metrics price on " + s.dates[observedStart(s)] +
+      ". Earlier missing prices still count as gaps."));
     table(detail, heading + " by period", ["Window", "From", "To", heading, "Annualised"], windows.map(([label, months]) => {
       const period = trailing(s, months);
       return [label, period?.from, period?.to, pct(period?.change), pct(period?.annual)];
     }));
+    if (archive || s.currency === "AUD") {
+      table(detail, "AUD attribution", ["Window", s.currency, "FX", "Interaction", "AUD", "Start FX · date and rate", "End FX · date and rate"],
+        windows.map(([label, months]) => {
+          const value = audTrailing(s, months);
+          return [label, pct(value?.asset), pct(value?.fx), pct(value?.interaction), pct(value?.aud),
+            rateLabel(value, true), rateLabel(value, false)];
+        }));
+      attributionNotes(detail, s.currency);
+    } else detail.append(note("Load historical FX in Coverage for AUD attribution."));
     const result = recovery(s);
     if (result) detail.append(note("Worst drawdown · peak " + result.peak + " · trough " + result.trough +
       (result.recovered ? " · recovered " + result.recovered + " (" + result.days + " calendar days from trough)." : " · no recovery by " + s.dates.at(-1) + ".")));
@@ -474,9 +633,9 @@
     const status = note("Choose a window to request eToro prices. Coverage depends on the returned candles.");
     status.setAttribute("role", "status");
     controls.append(node("strong", "eToro chart"));
-    const periods = [["1m", "1 month"], ["1y", "1 year"], ["5y", "5 years"], ["max", "Max window"]];
+    const periods = [["1m", "1 month", 1], ["1y", "1 year", 12], ["5y", "5 years", 60], ["max", "Max window", 0]];
     let loading = false;
-    const buttons = periods.map(([period, title]) => button(title, async () => {
+    const buttons = periods.map(([period, title, months]) => button(title, async () => {
       const ticket = generation;
       if (!chart.isConnected || loading) return;
       loading = true;
@@ -489,18 +648,25 @@
       try {
         const result = await globalThis.loadHoldingHistory(row, period);
         if (!chart.isConnected || generation !== ticket) return;
-        const { points, cache } = result;
-        const dates = points.map(p => p.at), closes = points.map(p => p.close);
+        const { cache } = result;
+        // The provider limits counts, which can span much longer than the
+        // chosen duration. Clip by actual UTC starts without inferring sessions.
+        const cutoff = months ? monthsBefore(result.points.at(-1).at, months) : null;
+        const points = months ? result.points.filter(p => Date.parse(p.at) >= cutoff) : result.points;
+        const dates = points.map(p => new Date(p.at).toISOString()), closes = points.map(p => p.close);
         const expiry = Date.parse(cache.expiresAt);
+        const shorter = months && Date.parse(dates[0]) > cutoff;
         const evidence = points.length + " " + (result.interval === "OneDay" ? "daily" : "weekly") +
-          " candles · fetched " + cache.cachedAt.slice(0, 19).replace("T", " ") + " UTC · candle starts in UTC";
+          (points.length === 1 ? " candle" : " candles") + " · UTC starts " + dates[0].slice(0, 10) + " to " +
+          dates.at(-1).slice(0, 10) + (shorter ? " · shorter than " + title : "") +
+          " · fetched " + cache.cachedAt.slice(0, 19).replace("T", " ") + " UTC";
         const stale = cache.state === "stale" || Date.now() >= expiry;
         status.textContent = (stale ? "Stale · " : "") + evidence;
         if (!stale) setTimeout(() => {
           if (status.isConnected && status.textContent === evidence) status.textContent = "Expired · " + evidence;
         }, expiry - Date.now() + 1);
         if (points.length < 2) {
-          chart.append(note("Only one observation returned · " + dates[0] + " · close " + closes[0]));
+          chart.append(note("Only one observation in this window · " + dates[0] + " · close " + closes[0]));
           return;
         }
         const minimum = Math.min(...closes), maximum = Math.max(...closes);
@@ -517,7 +683,7 @@
       }
     }));
     controls.append(...buttons);
-    panel.append(controls, status, chart, note("Breaks include market closures and missing intervals. Currency, session, completion and adjustments are unverified. Excluded from risk calculations and portfolio returns."));
+    panel.append(controls, status, chart, note("Windows end at the last returned candle start. Max requests up to 1,000 weekly candles. Breaks include market closures and missing intervals. Currency, session, completion and adjustments are unverified. Excluded from risk calculations and portfolio returns."));
   }
 
   function diagnostics(root, series) {
@@ -530,8 +696,10 @@
       group.append(node("dt", name), node("dd", value));
       metrics.append(group);
     }
-    root.append(metrics, note(series.observed + " prices · " + (series.dates.length - series.observed) +
-      " gaps · " + series.count + " adjacent returns · last price " + (series.asOf ?? "unavailable")));
+    const gaps = series.dates.length - series.observed;
+    root.append(metrics, note(series.observed + (series.observed === 1 ? " price · " : " prices · ") +
+      gaps + (gaps === 1 ? " gap · " : " gaps · ") + series.count +
+      (series.count === 1 ? " adjacent return · last price " : " adjacent returns · last price ") + (series.asOf ?? "unavailable")));
   }
 
   async function load(ctx, files) {
@@ -584,7 +752,7 @@
     status.setAttribute("role", "status");
     const update = () => {
       run.setAttribute("aria-disabled", String(Boolean(active)));
-      status.textContent = historyNotice() || "Coin Metrics · five years · USD";
+      status.textContent = historyNotice() || "Coin Metrics · up to ten years · USD";
     };
     update();
     box.append(run, status);
@@ -607,9 +775,9 @@
       const native = nativeToken(row);
       const available = native && cryptoSeries.some(s => s.symbol === row.symbol);
       if (previous && previous.match === match && previous.candidate === candidate &&
-          previous.confirmable === confirmable && previous.native === native && previous.available === available) return;
+          previous.confirmable === confirmable && previous.native === native && previous.available === available && previous.fxNotice === fxNotice) return;
       if (previous) riskHistory.replaceChildren();
-      previous = { match, candidate, confirmable, native, available };
+      previous = { match, candidate, confirmable, native, available, fxNotice };
       if (match) {
         riskHistory.append(note((match.records ? "Coin Metrics · confirmed identity" : "Local assertion · " + match.source) +
           " · " + match.currency + " · " + match.basis + " · " + match.receivedAt));
@@ -648,7 +816,7 @@
     const fetchButton = button("Load crypto history", () => load(ctx));
     fetchButton.setAttribute("aria-disabled", String(Boolean(active)));
     actions.append(fetchButton);
-    const provider = note("Up to three fixed public requests cover five years of completed UTC days for 12 assets. Network metrics are limited to BTC and ETH. No account input is sent. Coin Metrics PriceUSD is the daily USD reference price at UTC day end, excluding distributions.");
+    const provider = note("Up to six fixed public requests cover up to ten years of completed UTC days for 12 assets. Network metrics are limited to BTC and ETH. No account input is sent. Coin Metrics PriceUSD is the daily USD reference price at UTC day end, excluding distributions.");
     const sources = node("details");
     sources.append(node("summary", "Public sources and terms"),
       note("Inside Yogi OS, select and copy a URL to visit the publisher."),
@@ -669,13 +837,15 @@
     crypto.open = !row || row.assetClass === "Crypto";
     crypto.append(node("summary", "Public crypto comparison · BTC, ETH and ten more"), provider, actions, sources);
     const library = node("div");
+    const historical = fxControl(panel, ctx);
     panel.append(details, crypto, status, library);
     showLibrary(library, row, ctx);
     // A pending request may finish after a different holding's broker chart
     // was opened. Only the affected public evidence is replaced.
     return reason => {
       recheck();
-      if (reason !== "history") return;
+      if (reason !== "history" && reason !== "fx") return;
+      historical.update();
       status.textContent = historyNotice();
       fetchButton.setAttribute("aria-disabled", String(Boolean(active)));
       pick.disabled = Boolean(active);
@@ -693,7 +863,7 @@
         retained.map(s => [s.symbol, s.asOf, format(s.records.get(s.asOf)?.price), s.receivedAt]));
       panel.append(prior);
     }
-    if (list.length || active || retained.length) panel.append(button("Clear histories", () => {
+    if (list.length || active || retained.length || archive || fxRequest) panel.append(button("Clear histories", () => {
       // Clearing invalidates pending broker reads too. Remount the holding's
       // chart and status, while public-only views need just the library.
       reset();
@@ -719,5 +889,5 @@
     comparisons(panel, list);
   }
 
-  globalThis.PortfolioHistory = Object.freeze({ render, describe, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
+  globalThis.PortfolioHistory = Object.freeze({ render, describe, fxControl, fxStatus, issuerPanel, audPerformance, audTrailing, attribution, comparison: linked, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
 })();

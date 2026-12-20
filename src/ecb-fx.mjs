@@ -10,7 +10,7 @@ function easter(year) {
   const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
   return Date.UTC(year, month - 1, day);
 }
-function publicationDay(date) {
+export function publicationDay(date) {
   const weekday = date.getUTCDay(); const md = date.toISOString().slice(5, 10);
   if (weekday === 0 || weekday === 6 || ["01-01", "05-01", "12-25", "12-26"].includes(md)) return false;
   const sunday = easter(date.getUTCFullYear());

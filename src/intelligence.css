@@ -39,7 +39,7 @@
 .pi-toolbar label { flex: 1 1 16rem; max-width: 28rem; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: .6rem; }
 .pi-toolbar select, .pi-controls :is(input,select), .pi-card input {
   appearance: auto;
-  border: 1px solid var(--line);
+  border: 1px solid #647990;
   border-radius: .35rem;
   background: var(--bg);
   color: var(--text);
@@ -200,7 +200,56 @@
   .pi-caps { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .35rem; }
   .pi-caps > div { padding: .5rem; }
   .pi-caps strong { font-size: 1.1rem; }
-  .pi-toolbar nav { display: grid; align-items: stretch; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .pi-toolbar nav { display: grid; align-items: stretch; grid-template-columns: repeat(12,minmax(0,1fr)); }
+  .pi-toolbar button { grid-column: span 3; }
+  .pi-toolbar button:nth-child(n+5) { grid-column: span 4; }
   .pi-toolbar button { padding-inline: .15rem; font-size: .83rem; }
 }
 .pi-token-filter { color: #b7d7ff; border-color: #50769d; }
+
+@media (max-width: 360px) {
+  .pi-toolbar nav { gap: .12rem; }
+  .pi-toolbar nav button { font-size: .78rem; padding-inline: 0; }
+}
+.pi-choice { display: grid; grid-template-columns: 2fr 1fr; }
+.pi-choice label:first-child { grid-column: auto; }
+.pi-choice select { border-color: #647990; }
+.pi-presets button { overflow-wrap: anywhere; }
+.pi-trends {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .55rem;
+}
+.pi-trends section {
+  min-width: 0;
+  border-radius: .4rem;
+  padding: .7rem;
+  background: var(--surface-strong);
+  overflow-wrap: anywhere;
+}
+.pi-trends b { display: block; color: #afd2ff; font-size: 1.1rem; margin-top: .25rem; }
+.pi-trends small, .pi-trends details { display: block; font-size: .82rem; color: #bac7d6; }
+.pi-chart-dates time { white-space: nowrap; }
+.pi-trends svg { width: 100%; height: 4rem; display: block; margin: .3rem 0; }
+.pi .pi-matrix { overflow: visible; }
+.pi .pi-matrix table { table-layout: fixed; }
+.pi .pi-matrix :is(th,td) { overflow-wrap: anywhere; white-space: normal; }
+.pi .pi-matrix thead th { background: var(--surface-strong); color: #d7e7ff; }
+.pi .pi-matrix tbody tr:hover { background: #1d2735; }
+.pi .pi-matrix :is(td,th) { font-size: .86rem; }
+.pi .pi-matrix tr > :first-child { width: 11rem; }
+.pi .pi-matrix td { font-weight: 540; }
+@media (max-width: 600px) {
+  .pi-choice { grid-template-columns: 1fr; }
+  .pi-trends { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pi-trends section { padding: .45rem; }
+  .pi-trends b { font-size: .92rem; }
+}
+@container (max-width: 56rem) {
+  .pi .pi-matrix :is(table,caption,tbody,tr,th,td) { display: block; width: 100%; min-width: 0; }
+  .pi .pi-matrix tr { border-radius: .4rem; background: var(--bg); margin: .45rem 0; }
+  .pi .pi-matrix thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pi .pi-matrix tr > :first-child { min-width: 0; width: 100%; color: #bad7ff; font-weight: 650; background: var(--surface-strong); }
+  .pi .pi-matrix tbody td { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .5rem; }
+  .pi .pi-matrix tbody td::before { content: attr(data-label); color: #bac7d6; text-align: left; }
+}

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sessions } from "../scripts/verify-market-sample.mjs";
 import "../src/intelligence-sources.js";
 import "../src/intelligence-research.js";
 
-const { equities, releases } = globalThis.PortfolioSources;
+const { equities, releases, funds } = globalThis.PortfolioSources;
 const { coverage, metrics } = globalThis.PortfolioResearch;
 const issuers = [...equities, ...releases];
 const day = value => Date.parse(value) / 86400000;
@@ -34,7 +35,7 @@ test("bundled annual reports retain the issuer, source vintage, units and consec
 
 test("issuer comparisons are distinct from daily quotes and require exact listing identity", () => {
   const profiles = issuers.filter(rec => rec.performance);
-  assert.ok(profiles.length >= 9);
+  assert.ok(profiles.length >= 11);
   for (const rec of profiles) {
     const { rows, benchmark } = rec.performance;
     assert.equal(benchmark, "S&P 500");
@@ -50,6 +51,38 @@ test("issuer comparisons are distinct from daily quotes and require exact listin
       }
     }
   }
+});
+
+test("Microsoft uses fiscal dates and Amazon uses the last trading day and its rounded benchmark", () => {
+  const msft = issuers.find(rec => rec.symbol === "MSFT").performance;
+  const amzn = issuers.find(rec => rec.symbol === "AMZN").performance;
+  assert.equal(new URL(msft.filing).hostname, "www.microsoft.com");
+  assert.equal(new URL(amzn.filing).hash, "#page=91");
+  assert.deepEqual(msft.rows.map(row => row[0]), [2021, 2022, 2023, 2024, 2025, 2026].map(y => y + "-06-30"));
+  assert.deepEqual(msft.rows.at(-1), ["2026-06-30", 143.49, 187.57]);
+  assert.deepEqual(amzn.rows.map(row => row[0]), [2020, 2021, 2022, 2023, 2024, 2025].map(y =>
+    sessions.filter(date => date.startsWith(y + "-12-")).at(-1)));
+  assert.deepEqual(amzn.rows.at(-1), ["2025-12-31", 142, 196]);
+});
+
+test("fund NAV returns retain the issuer's calendar and overlapping annualised horizons separately", () => {
+  const calendar = funds.filter(rec => rec.calendar);
+  assert.deepEqual(calendar.map(rec => rec.symbol), ["IVV", "IVW", "IWB"]);
+  for (const rec of calendar) {
+    assert.deepEqual(rec.calendar.map(row => row[0]), [2021, 2022, 2023, 2024, 2025]);
+    assert.equal(new URL(rec.url).hostname, "www.ishares.com");
+    assert.ok(rec.calendar[1][1] < 0);
+  }
+  const multi = funds.filter(rec => rec.annualized);
+  assert.deepEqual(multi.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "VOO", "QQQ"]);
+  for (const rec of multi) {
+    assert.equal(rec.asOf, "2026-09-30");
+    assert.deepEqual(rec.annualized.map(row => row[0]), [3, 5, 10]);
+    assert.ok([...rec.annualized, ...rec.calendar ?? []].every(row => row.length === 3 && row.every(Number.isFinite)));
+    assert.equal(rec.performance, undefined);
+  }
+  assert.deepEqual(multi.find(rec => rec.symbol === "QQQ").annualized[1], [5, 16.33, 16.56]);
+  assert.deepEqual(calendar.find(rec => rec.symbol === "IVV").calendar[1], [2022, -18.13, -18.11]);
 });
 
 test("filing arithmetic preserves negative cash after capex and split-adjusted comparatives", () => {

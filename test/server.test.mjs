@@ -170,6 +170,8 @@ test("server exposes only internal API routes and no execution routes", () => {
   assert.deepEqual(INTERNAL_API_ROUTES, [
     "/api/health",
     "/api/fx/reference",
+    "/api/research/fx-history",
+    "/api/research/filing-history",
     "/api/research/crypto-history",
     "/api/research/annual-facts",
     "/api/research/public-universe",
@@ -2293,10 +2295,10 @@ test("server-side modules are not served as static browser assets", async () => 
 });
 
 test("fixed public research routes reject account inputs and stay offline with Yogi OS offline adapters", async () => {
-  for (const route of ["/api/research/annual-facts", "/api/research/crypto-history", "/api/research/public-universe"]) {
+  for (const route of ["/api/research/fx-history", "/api/research/filing-history", "/api/research/annual-facts", "/api/research/crypto-history", "/api/research/public-universe"]) {
     let reads = 0;
     const fetchPublic = async (...args) => { reads++; assert.equal(args.length, 0); return { synthetic: true }; };
-    const options = { fetchPublicUniverse: fetchPublic, fetchAnnualFacts: fetchPublic, fetchCryptoHistory: fetchPublic, loadConfig: () => assert.fail("account config") };
+    const options = { fetchFxHistory: fetchPublic, fetchFilingHistory: fetchPublic, fetchPublicUniverse: fetchPublic, fetchAnnualFacts: fetchPublic, fetchCryptoHistory: fetchPublic, loadConfig: () => assert.fail("account config") };
     const handler = createRequestHandler(options);
     const offline = createRequestHandler({ ...options, loadConfig: loadOfflineEtoroConfig, fetchEndpoint: denyOfflineProviderFetch });
     assert.equal((await callHandler(offline, { url: route })).status, 503);

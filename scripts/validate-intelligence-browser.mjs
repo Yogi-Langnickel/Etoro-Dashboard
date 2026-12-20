@@ -49,7 +49,10 @@ async function exercise(browser, base, parent, embedded) {
   page.setDefaultTimeout(8000);
   let errors = 0, history = 0, pending, completed, failure = false, empty = false;
   const requests = [];
-  let secondary = 0, releaseCrypto, pendingClear;
+  let releaseFx, releaseFxFailure;
+  const delayedFx = new Promise(resolve => { releaseFx = resolve; });
+  const delayedFxFailure = new Promise(resolve => { releaseFxFailure = resolve; });
+  let archives = 0, fxReads = 0, secondary = 0, releaseCrypto, pendingClear;
   const delayedCrypto = new Promise(resolve => { releaseCrypto = resolve; });
   let releaseFilings, releaseConflict, filingRequests = 0;
   const conflict = new Promise(resolve => { releaseConflict = resolve; });
@@ -91,6 +94,34 @@ async function exercise(browser, base, parent, embedded) {
       return route.fulfill({ json: { ok: true, data: { source: "ECB", basis: "units-per-EUR", rateDate: now.slice(0, 10),
         receivedAt: now, freshness: "current", rates: { EUR: 1, USD: 1, AUD: 1.5 } } } });
     }
+    if (url.pathname === "/api/research/filing-history" || url.pathname === "/api/research/fx-history") {
+      if (url.search) errors++;
+      if (url.pathname.endsWith("fx-history")) {
+        if (++fxReads === 2) {
+          await delayedFx;
+          return route.fulfill({ json: { ok: true, data: {
+            source: "ECB", basis: "units-per-EUR", receivedAt: new Date().toISOString(), expected: "2025-12-24",
+            rows: ["2025-12-24", "2020-12-24"].map((date, i) => ({ date, rates: { USD: 1, AUD: 1.6 - i * .1 } }))
+          } } });
+        }
+        if (fxReads === 3) await delayedFxFailure;
+      } else if (++archives === 2) {
+        return route.fulfill({ json: { ok: true, data: {
+          source: "ZanderL1337", revision: "52ffbbfad9272e6c35fd0e93053b8854033a2384",
+          receivedAt: new Date().toISOString(), rows: [{ symbol: "SYN", name: "Synthetic SYN", cik: 1,
+            history: Array.from({ length: 10 }, (_, i) => ({
+              start: (2016 + i) + "-01-01", end: (2016 + i) + "-12-31", filed: (2017 + i) + "-02-01",
+              accession: "0000000123-" + (17 + i) + "-000001", form: "10-K", taxonomy: "us-gaap",
+              currency: "USD", amounts: { net: (i - 5) * 1000000 }
+            })) }, { symbol: "DEMOONLY", name: "Synthetic DEMOONLY", cik: 2, history: [{
+              start: "2025-01-01", end: "2025-12-31", filed: "2026-03-02",
+              accession: "0000000002-26-000003", form: "20-F", taxonomy: "ifrs-full",
+              currency: "EUR", amounts: { net: 1200000 }
+            }] }]
+        } } });
+      }
+      return route.fulfill({ status: 503, json: { ok: false } });
+    }
     if (url.pathname === "/api/research/public-universe") {
       if (url.search) errors++;
       if (++secondary === 1) {
@@ -98,7 +129,9 @@ async function exercise(browser, base, parent, embedded) {
         return route.fulfill({ status: 503, json: { ok: false } });
       }
       return route.fulfill({ json: { ok: true, data: {
-        source: "JANalytics", receivedAt: new Date().toISOString(), rows: [{
+        source: "JANalytics", receivedAt: new Date().toISOString(),
+        foreign: [{ symbol: "DEMOONLY", name: "Synthetic DEMOONLY", cik: 2, exchange: "Nasdaq",
+          profileDate: "2026-03-02", form: "20-F" }], rows: [{
           symbol: "SYN", exchange: "NYSE", name: "Synthetic SYN", cik: 1, profileDate: "2026-01-31", omitRevenue: false, facts: { revenue: { value: 10000, end: "2025-12-31" } }
         }]
       } } });
@@ -239,17 +272,38 @@ async function exercise(browser, base, parent, embedded) {
   await content.getByLabel("Inspect projection year").press("Home");
   assert.match(await content.innerText(), /Year 0/);
 
+  await open("compare");
+  const picker = content.getByLabel("Add a holding or public instrument");
+  const evidence = content.getByRole("table", { name: "Evidence and scope" });
+  const metric = content.getByRole("combobox", { name: "Trend", exact: true });
+  await evidence.waitFor();
+  assert.equal(await evidence.locator("thead th").count(), 3);
+  await picker.selectOption("1");
+  assert.match(await evidence.innerText(), /Listing conflict/);
+  for (const symbol of ["NVDA", "ORCL"]) {
+    const value = await picker.locator("option").filter({ hasText: symbol + " · public" }).evaluate(e => e.value);
+    await picker.selectOption(value);
+  }
+  assert.ok(await picker.isDisabled());
+  assert.equal(await evidence.locator("thead th").count(), 6);
+  await metric.selectOption("free");
+  await content.locator(".pi-trends details summary").first().press("Enter");
+  assert.match(await content.locator(".pi-trends").innerText(), /-23,686/);
+  await content.getByRole("button", { name: /Remove ORCL/ }).press("Enter");
+  assert.ok(await picker.isEnabled());
+  await picker.selectOption({ label: "ORCL · public · Oracle" });
+  assert.equal(archives + fxReads, 0);
   for (const [width, height] of [[286, 593], [320, 700], [375, 810], [768, 900], [1024, 768], [1280, 800], [1366, 768], [1440, 900]]) {
     await page.setViewportSize({ width, height });
-    for (const key of ["simulator", "research", "risk", "overview", "coverage", "history"]) {
+    for (const key of ["simulator", "research", "compare", "risk", "overview", "coverage", "history"]) {
       await open(key);
       assert.doesNotMatch(await content.innerText(), /could not (load|be displayed)/);
       if (key === "overview") {
         if (width <= 375) {
           const offsets = await section.locator("[data-pi-page]").evaluateAll(buttons => buttons.map(button => button.offsetTop));
-          assert.deepEqual(offsets.map(offset => offset === offsets[0]), [true, true, true, false, false, false]);
-          assert.equal(offsets[3], offsets[4]);
-          assert.equal(offsets[3], offsets[5]);
+          assert.deepEqual(offsets.map(offset => offset === offsets[0]), [true, true, true, true, false, false, false]);
+          assert.equal(offsets[4], offsets[5]);
+          assert.equal(offsets[4], offsets[6]);
           const toggle = content.locator(".pi-filter-toggle");
           assert.equal(await toggle.getAttribute("aria-expanded"), "false");
           await toggle.press("Enter");
@@ -258,6 +312,12 @@ async function exercise(browser, base, parent, embedded) {
         }
         await content.locator(".pi-context summary").first().click();
         await content.locator(".pi-context dd").first().waitFor();
+      }
+      if (key === "compare") {
+        assert.equal(await evidence.locator("thead th").count(), 6);
+        assert.equal(await metric.inputValue(), "free");
+        assert.equal(await content.locator(".pi-trends svg").count(), 4);
+        await content.locator("summary").filter({ hasText: "Business, risks and sources" }).press("Enter");
       }
       if (key === "risk") {
         assert.match(await content.innerText(), /Top 5 · covered value/);
@@ -269,7 +329,7 @@ async function exercise(browser, base, parent, embedded) {
         assert.match(await content.innerText(), /(?:0|unknown number) omitted from snapshot/);
         await content.locator("summary").filter({ hasText: /Coverage by market/ }).press("Enter");
         await content.getByRole("table", { name: "Latest metrics including secondary" }).waitFor();
-        assert.match(await content.innerText(), /Annual revenue \+ net incl. raw tags/);
+        assert.match(await content.innerText(), /Annual revenue \+ net · excl. archive/);
         assert.match(await content.innerText(), /Raw tags · may be partial/);
       }
       const defects = await section.evaluate(el => {
@@ -306,7 +366,9 @@ async function exercise(browser, base, parent, embedded) {
   await refreshResearch.waitFor();
   assert.equal(filingRequests, 3);
   assert.equal(secondary, 3);
-  await content.getByText(/JANalytics · 1 listings/).waitFor();
+  assert.equal(archives, 1);
+  assert.equal(fxReads, 1);
+  await content.getByText(/JANalytics · 1 listing\b/).waitFor();
   assert.equal(history, 2);
   assert.ok(await refreshResearch.evaluate(el => el.ownerDocument.activeElement === el));
   await content.getByRole("button", { name: /Research IVV/ }).press("Enter");
@@ -337,11 +399,81 @@ async function exercise(browser, base, parent, embedded) {
   assert.equal(await content.getByLabel("Scenario A · Purchase before fee").inputValue(), "1000");
   await open("coverage");
   await content.locator(".pi-audit").getByText(/JANalytics · 2025-12-31/).waitFor();
+  const archive = content.getByRole("button", { name: "Refresh annual archive" });
+  await archive.press("Enter");
+  await content.locator(".pi-audit").getByText(/10 FY · archive tags/).waitFor();
+  assert.match(await content.locator(".pi-audit").innerText(), /1 metric\b/);
+  assert.match(await content.locator(".pi-caps").innerText(), /2 rows/);
+  await content.getByRole("combobox", { name: "Evidence" }).selectOption("Archive only");
+  assert.match(await content.locator(".pi-audit").innerText(), /Archive tags · 2025-12-31 · issuer only/);
+  await open("overview");
+  await content.getByRole("combobox", { name: "Coverage" }).selectOption("Archive only");
+  assert.equal(await content.locator(".pi-holdings tr").count(), 1);
+  assert.match(await content.locator(".pi-holdings").innerText(), /issuer only/);
+  await open("coverage");
+  await content.getByRole("button", { name: /priority gap/ }).press("Enter");
+  await content.getByRole("combobox", { name: "Evidence" }).selectOption("10+ FY tags");
+  assert.equal(await content.locator(".pi-audit tbody tr").count(), 1);
+  await open("compare");
+  await picker.selectOption("2");
+  await metric.selectOption("archiveNet");
+  assert.match(await content.innerText(), /Different archive currencies or accounting conventions/);
+  await content.getByRole("button", { name: /Remove DEMOONLY/ }).press("Enter");
+  await content.locator(".pi-trends details summary").press("Enter");
+  assert.equal(await content.locator(".pi-trends rect").count(), 10);
+  assert.match(await content.locator(".pi-trends").innerText(), /2016-12-31 · -5/);
+  await open("coverage");
+  await archive.press("Enter");
+  await content.locator(".pi-audit").getByText(/archive tags · retained/).waitFor();
+  assert.equal(archives, 3, "Comparison controls never dispatch requests");
+  // The public and archive libraries must retain independent selections,
+  // while an in-flight historical FX request updates their visible evidence.
+  const loadFx = content.getByRole("button", { name: "Load historical FX" });
+  await loadFx.press("Enter");
+  await open("research");
+  const reports = content.locator(".research-library");
+  const catalog = content.locator(".research-library-archive");
+  await reports.locator(":scope > summary").press("Enter");
+  await reports.locator("select").selectOption({ label: "AMD · Advanced Micro Devices" });
+  await reports.locator("summary").filter({ hasText: /years · issuer total return/ }).press("Enter");
+  await reports.getByText(/Loading historical ECB/).waitFor();
+  await catalog.locator(":scope > summary").press("Enter");
+  const query = catalog.getByRole("searchbox");
+  await query.fill("SYN");
+  await catalog.locator("select").selectOption({ index: 1 });
+  await query.focus();
+  await query.evaluate(el => el.setSelectionRange(1, 2));
+  releaseFx();
+  await reports.locator("summary").filter({ hasText: /Issuer return in AUD/ }).waitFor();
+  assert.equal(await query.inputValue(), "SYN");
+  assert.equal(await catalog.locator("select").inputValue(), "SYN · Synthetic SYN · 10 FY");
+  assert.ok(await query.evaluate(el => el.ownerDocument.activeElement === el && el.selectionStart === 1 && el.selectionEnd === 2));
+  assert.equal(await reports.locator("select").inputValue(), "AMD · Advanced Micro Devices");
+  await page.setViewportSize({ width: 820, height: 702 });
+  const years = catalog.getByRole("region", { name: /USD millions · reported tags/ });
+  await years.focus();
+  assert.equal(await years.locator("thead th").nth(1).innerText(), "2025-12-31");
+  assert.ok(await years.evaluate(el => el.tabIndex === 0 && el.scrollWidth > el.clientWidth));
+  await years.press("ArrowRight");
+  await years.evaluate(el => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(await years.evaluate(el => el.scrollLeft > 0));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open("coverage");
+  await loadFx.press("Enter");
+  await open("compare");
+  await picker.selectOption({ label: "AMD · public · Advanced Micro Devices" });
+  await metric.focus();
+  releaseFxFailure();
+  await content.getByText(/Stale ECB evidence retained/).waitFor();
+  assert.ok(await metric.evaluate(el => el.ownerDocument.activeElement === el));
+  assert.match(await content.getByRole("table", { name: /Issuer total return/ }).innerText(), /2020-12-24/);
+  await open("coverage");
+  assert.equal(fxReads, 3);
   // Keep a newer broker observation focused while the Coverage request finishes.
   await crypto.click();
   await content.getByRole("button", { name: /History SYN/ }).click();
   await view.locator("#intelligence-holding").selectOption({ index: 1 });
-  await content.getByRole("button", { name: "1 year", exact: true }).click();
+  await content.getByRole("button", { name: "1 year", exact: true }).press("Enter");
   const broker = content.getByRole("slider", { name: /LTC · eToro close/ });
   await broker.press("Home");
   releaseCrypto();
@@ -413,6 +545,9 @@ async function exercise(browser, base, parent, embedded) {
   empty = true;
   await view.locator("#refresh-etoro").click();
   await content.getByText(/No holdings returned for this profile/).waitFor();
+  await open("compare");
+  assert.equal(await evidence.locator("thead th").count(), 3, "New snapshot clears selected companies");
+  assert.equal(await picker.locator("optgroup").count(), 1, "Public library only");
   await open("history");
   await content.getByText("Public instrument histories").waitFor();
   // Exercise a complete one-second freshness interval with the panel open.

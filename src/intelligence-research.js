@@ -15,6 +15,8 @@
   let selections = new WeakMap();
   let filings = new Map(), request = null, refreshMessage = "", activeControl;
   let retained = false, secondary = new Map(), secondaryRetained = false;
+  let archives = new Map(), foreignListings = new Map(), archiveRequest, archiveUpdate;
+  let archiveRetained = false, archiveMessage = "59 MB · fixed 20 Dec 2026 edition · use US filings for listing matches.";
   const annualAmounts = ["net", "operating", "revenue", "gross", "cashFlow", "capex", "dividends",
     "buybacks", "assets", "liabilities", "currentAssets", "currentLiabilities", "cash", "equity"];
   function filingReport(report, year) {
@@ -94,7 +96,18 @@
         facts: values, receivedAt: data.receivedAt, profileDate, omitRevenue, scaleFlags,
         summary: name + " · partial financial facts from JANalytics. Each measure has its own reporting date." });
     }
-    return index;
+    const foreign = new Map();
+    if (data.foreign !== undefined && (!Array.isArray(data.foreign) || data.foreign.length > 12000)) throw new Error();
+    for (const { symbol, name, exchange, cik, profileDate, form } of data.foreign ?? []) {
+      if (typeof symbol !== "string" || !/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) || index.has(symbol) || foreign.has(symbol) ||
+          !["NYSE", "Nasdaq"].includes(exchange) || !Number.isSafeInteger(cik) || cik <= 0 || cik > 9999999999 ||
+          typeof name !== "string" || !name.trim() || name.length > 140 || /[\p{Cc}\p{Cf}]/u.test(name) ||
+          !Number.isFinite(day(profileDate)) || profileDate > data.receivedAt.slice(0, 10) ||
+          (names.has(cik) && names.get(cik) !== name) || !["20-F", "40-F"].includes(form)) throw new Error();
+      names.set(cik, name);
+      foreign.set(symbol, { symbol, name, exchange, cik, profileDate, form, assetClass: "Equity" });
+    }
+    return { listings: index, foreign };
   }
 
   async function publicRead(route, normalize, signal) {
@@ -123,11 +136,17 @@
       ]);
       if (request !== active) return;
       if (sec.index) filings = sec.index;
-      if (market.index) secondary = market.index;
+      if (market.index) {
+        secondary = market.index.listings;
+        foreignListings = market.index.foreign;
+      }
       retained = !sec.index && filings.size > 0;
       secondaryRetained = !market.index && secondary.size > 0;
-      const received = result => result.index.size.toLocaleString("en-AU") + " listings" +
-        (result.data.missing ? " · partial" : "") + " · fetched " + result.data.receivedAt.slice(0, 10);
+      const received = result => {
+        const count = (result.index.listings ?? result.index).size;
+        return count.toLocaleString("en-AU") + (count === 1 ? " listing" : " listings") +
+          (result.data.missing ? " · partial" : "") + " · fetched " + result.data.receivedAt.slice(0, 10);
+      };
       const first = sec.index ? "SEC " + sec.data.year + " · " + received(sec) :
         (sec.status === 429 ? "SEC access limited. Wait at least ten minutes." :
           sec.status === 403 ? "SEC access denied. Check request identification." : "SEC unavailable. Retry later.") +
@@ -155,6 +174,107 @@
     return run;
   }
 
+  const archivePin = "52ffbbfad9272e6c35fd0e93053b8854033a2384";
+  function archiveRecords(data) {
+    const at = Date.parse(data?.receivedAt);
+    if (data?.source !== "ZanderL1337" || data.revision !== archivePin || !Number.isFinite(at) ||
+        at > Date.now() || new Date(at).toISOString() !== data.receivedAt ||
+        !Array.isArray(data.rows) || !data.rows.length || data.rows.length > 12000) throw new Error();
+    const index = new Map();
+    for (const { symbol, name, cik, history } of data.rows) {
+      if (typeof symbol !== "string" || !/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) || index.has(symbol) ||
+          typeof name !== "string" || !name.trim() || name.length > 140 || /[\p{Cc}\p{Cf}]/u.test(name) ||
+          !Number.isSafeInteger(cik) || cik <= 0 || cik > 9999999999 ||
+          !Array.isArray(history) || history.length < 1 || history.length > 10) throw new Error();
+      const { currency, taxonomy } = history[0], form = history[0].form.split("/")[0];
+      if (!["10-K", "20-F", "40-F"].includes(form) || !["us-gaap", "ifrs-full"].includes(taxonomy) ||
+          !["USD", "EUR", "CAD", "GBP", "AUD", "JPY", "CNY", "CHF", "TWD", "KRW", "BRL", "INR"].includes(currency) ||
+          (form === "10-K" && (taxonomy !== "us-gaap" || currency !== "USD"))) throw new Error();
+      const periods = history.map((item, n) => {
+        const { start, end, filed, fetched, accession, revenueTag } = item;
+        const duration = day(end) - day(start);
+        if (!(duration >= 360 && duration <= 371 && day(filed) >= day(end)) || filed > "2026-12-20" ||
+            (fetched !== undefined && (!(day(fetched) >= day(filed)) || fetched > "2026-12-20")) ||
+            (n && day(start) !== day(history[n - 1].end) + 1) ||
+            ![form, form + "/A"].includes(item.form) || currency !== item.currency || taxonomy !== item.taxonomy ||
+            typeof accession !== "string" || !/^\d{10}-\d{2}-\d{6}$/.test(accession) ||
+            !Number.isSafeInteger(item.amounts?.net)) throw new Error();
+        const tags = taxonomy === "us-gaap" ? ["Revenues", "SalesRevenueNet", "RevenueFromContractWithCustomerExcludingAssessedTax"] :
+          ["Revenue", "RevenueFromContractsWithCustomers"];
+        if (Object.hasOwn(item.amounts, "revenue") ? !tags.includes(revenueTag) : revenueTag !== undefined) throw new Error();
+        const amounts = {};
+        for (const [key, value] of Object.entries(item.amounts)) {
+          if (!["revenue", "net", "operating", "gross", "assets", "liabilities", "cashFlow"].includes(key) ||
+              !Number.isSafeInteger(value)) throw new Error();
+          amounts[key] = value / 1e6;
+        }
+        const sizes = Object.values(amounts).map(Math.abs);
+        if (sizes.some(v => v >= 1000) && sizes.some(v => v > 0 && v < 0.01)) throw new Error();
+        const filing = "https://www.sec.gov/Archives/edgar/data/" + cik + "/" + accession.replaceAll("-", "") + "/" + accession + "-index.html";
+        return { start, end, amounts, filed, fetched, form: item.form, revenueTag, filing };
+      });
+      index.set(symbol, { symbol, name, cik, currency, taxonomy, form, period: periods.at(-1).end,
+        history: periods, receivedAt: data.receivedAt });
+    }
+    return index;
+  }
+
+  function archiveControl(root, refresh) {
+    const box = element("div", null, "research-refresh");
+    const loading = "Reading the annual archive · up to 90 seconds…";
+    const status = note(archiveRequest ? loading : archiveMessage);
+    status.setAttribute("role", "status");
+    const run = button("Refresh annual archive", async () => {
+      if (archiveRequest) return;
+      const active = new AbortController();
+      archiveRequest = active;
+      run.setAttribute("aria-disabled", "true");
+      status.textContent = loading;
+      const result = await publicRead("/api/research/filing-history", archiveRecords, active.signal);
+      if (archiveRequest !== active) return;
+      if (result.index) archives = result.index;
+      archiveRetained = !result.index && archives.size > 0;
+      archiveMessage = result.index ?
+        "ZanderL1337 · " + archives.size.toLocaleString("en-AU") + " public histories · 20 Dec 2026 edition · read " + result.data.receivedAt.slice(0, 10) :
+        (result.status === 429 ? "Archive rate limited." : "Archive unavailable.") + (archiveRetained ? " Earlier tags retained." : "");
+      archiveRequest = null;
+      archiveUpdate?.();
+    });
+    run.setAttribute("aria-disabled", String(Boolean(archiveRequest)));
+    archiveUpdate = () => {
+      run.setAttribute("aria-disabled", "false");
+      status.textContent = archiveMessage;
+      refresh("filings");
+    };
+    box.append(run, status);
+    root.append(box);
+    return run;
+  }
+
+  function archive(row) {
+    if (unresolvedSymbol(row) || row.assetClass !== "Equity" || !row.displayName ||
+        listing(row)?.conflict || selections.has(row)) return null;
+    const association = globalThis.PortfolioIssuerLinks?.match(row);
+    if (association) {
+      const company = archives.get(association.symbol);
+      if (!company || company.form !== "20-F" || company.taxonomy !== association.taxonomy ||
+          company.currency !== association.currency || company.cik !== association.cik || company.name !== association.name ||
+          (row.cik != null && row.cik !== company.cik) || (candidate(row) && candidate(row).cik !== company.cik)) return null;
+      return { ...company, issuerOnly: true, issuerUrl: association.url, retained: archiveRetained };
+    }
+    if (row.assetCurrency !== "USD") return null;
+    const item = archives.get(row.symbol);
+    if (!item) return null;
+    const foreign = foreignListings.get(row.symbol);
+    const known = resolve(row) ?? foreign;
+    if (!known || known.cik !== item.cik || !matchesExchange(row, known) || !compatible(row, known) ||
+        !issuer(item.name) || issuer(item.name) !== issuer(known.name.replace(/ · Class [A-Z]$/, "")) ||
+        (foreign?.form ?? "10-K") !== item.form ||
+        (foreign && (foreign.cik !== item.cik || !compatible(row, foreign)))) return null;
+    return { ...item, issuerOnly: !!foreign, retained: archiveRetained || ((known.secondary || !!foreign) && secondaryRetained) ||
+      Boolean(known.frame && retained) };
+  }
+
   function metrics(data) {
     const { revenue, operating, net, assets, currentAssets, currentLiabilities, cashFlow, capex, dividends } = data;
     const margin = (profit) => ratio(profit, revenue) === null ? null : profit / revenue * 100;
@@ -164,6 +284,12 @@
       free, freeMargin: margin(free), liabilitiesToAssets: ratio(data.liabilities, assets) === null ? null : data.liabilities / assets * 100,
       netDebt: Number.isFinite(data.debt) && Number.isFinite(data.cash) ? data.debt - data.cash : null,
       currentRatio: ratio(currentAssets, currentLiabilities),
+      workingCapital: Number.isFinite(currentAssets) && Number.isFinite(currentLiabilities) &&
+        Number.isFinite(currentAssets - currentLiabilities) ? currentAssets - currentLiabilities : null,
+      cashConversion: ratio(cashFlow, net),
+      returnOnEquity: ratio(net, data.equity) === null ? null : net / data.equity * 100,
+      debtToEquity: ratio(data.debt, data.equity),
+      payout: ratio(dividends, net) === null ? null : dividends / net * 100,
       assetReturn: ratio(net, assets) === null ? null : net / assets * 100,
       cover: ratio(free, dividends)
     };
@@ -223,11 +349,41 @@
     if (unresolvedSymbol(row)) return null;
     return records.find(item => item.symbol === row.symbol) ?? filings.get(row.symbol) ?? secondary.get(row.symbol) ?? null;
   }
+  // A US filing directory or archive can invalidate an existing identity.
+  // Neither supplies a new security match. Ignore collisions elsewhere.
+  function filingConflict(row, selected = selections.get(row)) {
+    const known = candidate(row);
+    const usVenue = ["NYSE", "Nasdaq", "NYSE Arca"].some(exchange => matchesExchange(row, { exchange }));
+    if (!known?.exchange && !selected?.local && !usVenue) return null;
+    const foreign = foreignListings.get(row.symbol), archived = archives.get(row.symbol);
+    if (foreign) {
+      for (const rec of [known, selected, row]) {
+        if (!rec) continue;
+        if (rec.cik != null && rec.cik !== foreign.cik) return foreign.form + " directory CIK disagrees";
+        if ((rec.exchange && rec.exchange !== foreign.exchange) || (rec === row && row.exchangeName && !matchesExchange(row, foreign))) {
+          return foreign.form + " directory venue disagrees";
+        }
+        if (rec.assetClass && rec.assetClass !== "Equity") return foreign.form + " directory asset class disagrees";
+        if (rec !== row && rec.name && !includedName({ displayName: foreign.name }, rec)) {
+          return foreign.form + " directory issuer name disagrees";
+        }
+      }
+      if (!compatible(row, foreign)) return foreign.form + " directory issuer, class or denomination disagrees";
+    }
+    if (archived) {
+      for (const rec of [known, selected, row, foreign]) {
+        if (rec?.cik != null && rec.cik !== archived.cik) return "Annual archive CIK disagrees";
+      }
+      if (foreign && archived.form !== foreign.form) return "Annual archive and directory filing forms disagree";
+    }
+    return null;
+  }
   // An exact symbol alone cannot choose between conflicting sources. Recheck
   // prior confirmations on every lookup because public data can arrive later.
   function listing(row) {
     if (unresolvedSymbol(row)) return { conflict: true };
     const known = candidate(row), annual = filings.get(row.symbol), selected = selections.get(row);
+    if (filingConflict(row, selected)) return { conflict: true };
     for (const source of [annual, secondary.get(row.symbol)]) {
       if (known && source && (source.cik !== known.cik || source.exchange !== known.exchange ||
           source.assetClass !== known.assetClass)) return { conflict: true };
@@ -242,7 +398,8 @@
     if (row.assetClass && row.assetClass !== record.assetClass) return false;
     if (row.cik != null && record.cik !== row.cik) return false;
     if (!record.secondary && !record.frame && !record.local && !includedName(row, record)) return false;
-    if (record.secondary && (!row.displayName || !issuer(record.name) || issuer(record.name) !== issuer(row.displayName) ||
+    if (record.secondary && (!row.displayName || !issuer(record.name) ||
+        (issuer(record.name) !== issuer(row.displayName) && !globalThis.PortfolioIssuerLinks?.secondaryAlias?.(row, record)) ||
         row.assetCurrency !== "USD" || row.assetClass !== "Equity" || !matchesExchange(row, record))) return false;
     if ((record.frame || record.local) && row.displayName && (!issuer(record.name) || issuer(record.name) !== issuer(row.displayName))) return false;
     // Fund tickers can coincide with native token symbols. Local confirmation
@@ -253,7 +410,7 @@
     }
     if (record.local) {
       const known = candidate(row);
-      return (!row.assetCurrency || row.assetCurrency === "USD") &&
+      return !filingConflict(row, record) && (!row.assetCurrency || row.assetCurrency === "USD") &&
         (!known || (known.cik === record.cik && compatible(row, known))) &&
         !records.some(item => item.cik === record.cik && companyKey(item.symbol) !== companyKey(row.symbol));
     }
@@ -263,7 +420,7 @@
   function matchesExchange(row, record) {
     if (!row.exchangeName || !record.exchange) return false;
     const aliases = record.exchange === "Nasdaq" ? ["NASDAQ", "XNAS", "NASDAQ STOCK MARKET"] :
-      record.exchange === "NYSE" ? ["NYSE", "XNYS"] : ["NYSE ARCA", "ARCX"];
+      record.exchange === "NYSE" ? ["NYSE", "XNYS"] : record.exchange === "NYSE Arca" ? ["NYSE ARCA", "ARCX"] : [];
     return aliases.includes(row.exchangeName.toUpperCase());
   }
   function resolve(row) {
@@ -299,8 +456,9 @@
         output.summary = unresolvedSymbol(row) ? "Identity unavailable" : "Listing conflict";
         return output;
       }
-      const match = candidate(row);
-      output.summary = match ? "Confirm identity in Research" : "No matched publication";
+      const match = candidate(row), history = archive(row);
+      output.summary = history ? "Issuer archive tags through " + history.period :
+        match ? "Confirm identity in Research" : "No matched publication";
       return output;
     }
     const upcoming = rec.event && rec.event.date >= today();
@@ -505,10 +663,12 @@
     const total = values => pct(change(values.at(-1), values[0]));
     const panel = element("details");
     panel.append(element("summary", (rows.length - 1) + " years · issuer total return " + total(growth) + " · " + benchmark + " " + total(index)));
-    table(panel, "Issuer performance graph · USD 100 invested with dividends reinvested · 10-K",
+    table(panel, "Issuer performance graph · USD 100 invested with dividends reinvested · annual report",
       ["Period", rec.name, benchmark], rows.map(([date, stock, reference]) => [date, number(stock), number(reference)]));
+    if (rec.performance.basis) panel.append(note(rec.performance.basis));
     panel.append(note("Compound growth per annual interval • stock " + pct(compound(growth)) + " • " + benchmark + " " + pct(compound(index)) +
       ". Based on the published index values, including rounding. Endpoints cannot establish daily risk, drawdowns between observations or account performance."));
+    globalThis.PortfolioHistory?.issuerPanel?.(panel, rec.performance);
     root.append(panel);
   }
 
@@ -528,7 +688,9 @@
       ["Free cash flow margin", "freeMargin", "%"], ["Cash and equivalents", "cash"],
       ["Shareholders’ equity", "equity"], ["Liabilities / assets", "liabilitiesToAssets", "%"], ["Net debt", "netDebt"],
       ["Assets", "assets"], ["Total liabilities", "liabilities"], ["Net income / closing assets", "assetReturn", "%"], ["Current assets", "currentAssets"],
-      ["Current liabilities", "currentLiabilities"], ["Current ratio", "currentRatio", "×"], ["Borrowings", "debt"],
+      ["Current liabilities", "currentLiabilities"], ["Working capital", "workingCapital"], ["Current ratio", "currentRatio", "×"],
+      ["Operating cash / net income", "cashConversion", "×"], ["Net income / closing equity", "returnOnEquity", "%"],
+      ["Borrowings", "debt"], ["Borrowings / equity", "debtToEquity", "×"], ["Dividend payout", "payout", "%"],
       ["Diluted shares · m", "shares"], ["Share repurchases", "buybacks"], ["Cash dividends", "dividends"], ["Free cash flow / dividends", "cover", "×"]
     ];
     const annualLabel = rec.frame ? "SEC frames · raw XBRL tags" : rec.local ? "Local 10-K · raw XBRL tags" :
@@ -556,6 +718,7 @@
     root.append(formulas);
     formulas.append(note("Missing fields are omitted. Bars compare years within each measure. Change = current / positive prior − 1. Margin and return changes use percentage points (pp). Margins divide profit by revenue. Current ratio divides current assets by current liabilities. Dashes mean missing, conflicting or undefined."));
     formulas.append(note("CAGR = (last / first) raised to 1 / annual intervals, less 1. Annual intervals follow fiscal years and may differ in length. Growth requires positive comparable inputs throughout. Assets and equity are closing balances. Net debt is reported borrowings less cash and equivalents."));
+    formulas.append(note("Working capital subtracts current liabilities from current assets. Cash conversion and dividend payout divide operating cash and dividends respectively by positive net income. Changes in diluted shares can reflect issuance, awards or buybacks. Equity ratios require positive reported closing equity."));
     formulas.append(note("Free cash flow proxy = operating cash flow less property and equipment purchases. Borrowings sum current and long-term debt plus reported commercial paper. Outflows shown as magnitudes. Diluted shares are annual weighted averages. Historical dividend coverage does not establish sustainability."));
     if (rec.history?.some(item => item.filing !== rec.filing) && !rec.frame) {
       root.append(note("Earlier annual columns use older filings. Overlapping headline totals were checked. Later revisions may exist. Earlier share counts and per-share figures are omitted across filing vintages."));
@@ -596,6 +759,18 @@
       ["Tracking difference (NAV minus index)", number(rec.nav - rec.index) + " pp"],
       ["Historical issuer P/E", rec.pe ? rec.pe + "×" : "—"]
     ]);
+    if (rec.annualized) {
+      const panel = element("details");
+      panel.append(element("summary", "Fund returns · 5 years annualised " + pct(rec.annualized.find(([years]) => years === 5)?.[1]) + " in USD"));
+      const comparison = (caption, period, rows) => table(panel, caption,
+        [period, "NAV", rec.benchmark, "NAV less index"],
+        rows.map(([label, nav, index]) => [String(label), pct(nav), pct(index), number(nav - index) + " pp"]));
+      comparison("Annualised total returns · USD · to " + rec.asOf, "Years", rec.annualized);
+      if (rec.calendar) comparison("Calendar year returns · USD", "Year", rec.calendar);
+      panel.append(note("NAV measures the fund’s net asset value per share. Exchange-traded returns can differ. Annualised periods overlap. Differences use rounded issuer figures."));
+      link(panel, "Return tables · issuer fact sheet " + rec.asOf + " · URL may roll forward", rec.url);
+      root.append(panel);
+    }
     if (rec.pe) root.append(note("iShares uses trailing 12-month earnings, excludes losses and extraordinary items and caps multiples at 60. No valuation percentile from one observation."));
     table(root, "Ten largest disclosed positions · partial coverage", ["Company / class", "Fund weight"],
       Object.entries(rec.weights).map(([symbol, weight]) => [symbol, pct(weight)]));
@@ -647,7 +822,7 @@
       }
       if (rec.symbol === "TSLA" && rec.cik === 1318605) link(panel,
         "Tesla Motors became Tesla · 1 Feb 2017", "https://www.sec.gov/Archives/edgar/data/1318605/000156459017000802/tsla-8k_20170201.htm");
-      if (rec.performance) link(panel, "Shareholder return graph · 10-K", rec.performance.filing ?? rec.filing);
+      if (rec.performance) link(panel, "Shareholder return graph · annual report", rec.performance.filing ?? rec.filing);
       if (rec.sic) {
         const stem = rec.filing.split("/").at(-2);
         const index = stem.slice(0, 10) + "-" + stem.slice(10, 12) + "-" + stem.slice(12);
@@ -782,7 +957,93 @@
     sources(article, rec);
   }
 
-  function library(root) {
+  function archiveDetails(root, rec, primary) {
+    const { name, symbol, currency, taxonomy } = rec;
+    const history = [...rec.history].reverse();
+    const basis = taxonomy === "us-gaap" ? "US GAAP" : "IFRS";
+    const detail = element("details");
+    detail.append(element("summary", symbol + " · " + history.length + " FY · " + basis + " · " + currency + " · annual archive"));
+    detail.append(note(name + " · CIK " + rec.cik + " · secondary SEC XBRL tags · ZanderL1337 · edition 20 Dec 2026 · read " +
+      rec.receivedAt.slice(0, 10) + (rec.retained ? " · retained after a failed refresh" : "")));
+    if (rec.issuerOnly) {
+      detail.append(note("Issuer only. Archive and listing symbols can differ. No security equivalence, ADR ratio, per-share value or price link is implied."));
+      if (rec.issuerUrl) link(detail, "Issuer and listing evidence", rec.issuerUrl);
+    }
+    if (day(today()) - day(rec.period) > 365) detail.append(note("Latest annual period ended more than one year ago."));
+    detail.append(note("Each column uses one filing. Income scope, selected revenue tags and later revisions can differ. Growth, ratios and valuation are withheld. A dash means no eligible tag."));
+    const names = { revenue: "Revenue tag", gross: "Gross profit", operating: "Operating profit",
+      net: taxonomy === "us-gaap" ? "Net income tag" : "Profit or loss", cashFlow: "Operating cash flow",
+      assets: "Assets", liabilities: "Liabilities" };
+    const differences = [];
+    if (primary && currency === "USD" && !rec.issuerOnly) for (const { end, amounts } of history) {
+      const known = primary.history?.find(item => item.end === end)?.amounts;
+      for (const [key, value] of Object.entries(amounts)) {
+        const previous = primary.secondary ? primary.facts[key] : null;
+        const reference = previous?.end === end ? previous.value : known?.[key];
+        if (Number.isFinite(reference) && reference !== value) differences.push(end + " · " + names[key]);
+      }
+    }
+    if (differences.length) detail.append(note("Differences from the separate report may reflect scope, precision or revisions. Check before comparing. " + differences.join(" • ")));
+    if (history.length > 4) detail.append(note("Newest first. On wide tables, scroll across or focus the table and use the arrow keys."));
+    table(detail, basis + " · " + currency + " millions · reported tags",
+      ["Measure", ...history.map(r => r.end)], Object.entries(names)
+        .filter(([key]) => history.some(r => Number.isFinite(r.amounts[key])))
+        .map(([key, label]) => [label, ...history.map(r => number(r.amounts[key], 6))]));
+    const citations = element("details");
+    citations.append(element("summary", "Filing dates, concepts and accessions"));
+    link(citations, "Archive source · pinned release", "https://huggingface.co/datasets/ZanderL1337/financial-fundamentals/tree/" + archivePin);
+    citations.append(note(taxonomy === "us-gaap" ?
+      "NetIncomeLoss, GrossProfit, OperatingIncomeLoss, NetCashProvidedByUsedInOperatingActivities, Assets and Liabilities." :
+      "ProfitLoss, GrossProfit, ProfitLossFromOperatingActivities, CashFlowsFromUsedInOperatingActivities, Assets and Liabilities."));
+    for (const item of history) link(citations, item.form + " · " + item.start + " to " + item.end + " · filed " + item.filed +
+      (item.fetched ? " · source retrieved " + item.fetched : "") + (item.revenueTag ? " · " + item.revenueTag : ""), item.filing);
+    detail.append(citations);
+    root.append(detail);
+    return detail;
+  }
+
+  function archiveLibrary(root, refresh) {
+    const panel = element("details", null, "research-brief research-library-archive");
+    panel.append(element("summary", "Browse annual archive · US GAAP and IFRS"));
+    const results = element("div");
+    const populate = () => {
+      if (!archives.size) return;
+      results.replaceChildren();
+      const search = element("input"), label = element("label", "Find a public issuer by symbol or name");
+      search.type = "search";
+      label.append(search);
+      const output = element("div"), matches = element("select");
+      const options = element("label", "Choose a filing history");
+      options.append(matches);
+      const count = note("");
+      count.setAttribute("role", "status");
+      const all = [...archives.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
+      let items;
+      function filter() {
+        const term = search.value.trim().toUpperCase();
+        const found = all.filter(r => (r.symbol + " " + r.name).toUpperCase().includes(term));
+        items = found.sort((a, b) => Number(b.symbol === term) - Number(a.symbol === term)).slice(0, 50);
+        count.textContent = items.length + " of " + found.length + " shown · narrow the search for more. Independent of holdings.";
+        output.replaceChildren();
+        matches.replaceChildren(element("option", "Choose a public issuer"));
+        for (const item of items) matches.append(element("option", item.symbol + " · " + item.name + " · " + item.history.length + " FY"));
+      }
+      search.addEventListener("input", filter);
+      matches.addEventListener("change", () => {
+        output.replaceChildren();
+        const item = items[matches.selectedIndex - 1];
+        if (item) archiveDetails(output, { ...item, retained: archiveRetained }).open = true;
+      });
+      results.append(label, count, options, output);
+      filter();
+    };
+    archiveControl(panel, refresh ?? populate);
+    panel.append(results);
+    populate();
+    root.append(panel);
+  }
+
+  function library(root, refresh) {
     const panel = element("details", null, "research-brief research-library");
     panel.append(element("summary", "Browse public research · " + records.length + " publications"));
     panel.append(note("Independent reference library. Browsing does not link research to a holding or change the portfolio."));
@@ -804,6 +1065,7 @@
     });
     panel.append(label, content);
     root.append(panel);
+    archiveLibrary(root, refresh);
   }
 
   function supplementalConflict(row, primary, frame) {
@@ -821,6 +1083,22 @@
     });
   }
 
+  function conflictReason(row) {
+    if (!listing(row)?.conflict) return null;
+    if (unresolvedSymbol(row)) return "Symbol unavailable or ambiguous";
+    const conflict = filingConflict(row);
+    if (conflict) return conflict;
+    const rec = candidate(row);
+    if (!rec) return "Previously confirmed identity needs review";
+    if (row.assetClass !== rec.assetClass) return "Asset class differs or is missing";
+    if (row.cik != null && row.cik !== rec.cik) return "Issuer identifiers differ";
+    if (rec.assetClass !== "Crypto") {
+      if (row.assetCurrency !== "USD") return "USD listing denomination differs or is missing";
+      if (!matchesExchange(row, rec)) return "Listing venue differs or is missing";
+    }
+    if (!compatible(row, rec)) return "Issuer name, share class or security type disagrees";
+    return "Public sources or a prior confirmation disagree";
+  }
   function render(root, ctx) {
     const { row } = ctx;
     const rec = resolve(row), info = describe(row), match = candidate(row);
@@ -834,8 +1112,14 @@
     }
     article.append(heading);
     article.append(note("eToro " + (row.assetClass ?? "class unavailable") + " · " + (row.exchangeName ?? "venue unavailable") + " · " + (row.assetCurrency ?? "denomination unavailable") + ". External research is separate from account values."));
-    if (!rec) {
-      article.append(element("p", info.summary));
+    const history = archive(row);
+    if (history) archiveDetails(article, history, rec).open = !rec;
+    if (!rec && history) {
+      article.append(note("Partial issuer history through " + history.period +
+        ". Business research, comparable statements and valuation need separate evidence."));
+    } else if (!rec) {
+      const reason = conflictReason(row);
+      article.append(element("p", reason ? info.summary + " · " + reason : info.summary));
       if (unresolvedSymbol(row)) {
         article.append(note("A verified symbol is required to link research. You can still browse the independent library."));
       } else if (match && !listing(row)?.conflict && compatible(row, match)) {
@@ -893,14 +1177,17 @@
     }
     if (!rec || rec.local || rec.assetClass === "Equity") addLocal(article, ctx);
     if (selections.has(row)) article.append(note("Local matches clear on snapshot or profile change."));
-    library(root);
+    library(root, ctx.refresh);
   }
 
   globalThis.PortfolioResearch = Object.freeze({
     describe, listing, render, library, metrics, compound, companyFacts, refreshControl, coverage,
+    resolve, comparable, sources, archive, archiveControl, conflictReason,
     status: () => ({ loading: Boolean(request), message: refreshMessage, retained: retained || secondaryRetained }),
     reset() {
       selections = new WeakMap();
+      archiveRequest?.abort();
+      archiveRequest = archiveUpdate = null;
       activeControl = null;
       request?.abort();
       request = null;

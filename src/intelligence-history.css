@@ -45,4 +45,7 @@
 .pi-history .pi-scroll:not(.pi-h-records) :is(th,td) { min-width: 4.5rem; white-space: nowrap; padding: .25rem; text-align: center; }
 .pi-history .pi-scroll:not(.pi-h-records) tr > :first-child { position: sticky; left: 0; background: var(--surface-strong); }
 .pi-history .pi-scroll:not(.pi-h-records) thead th:first-child { z-index: 2; }
-.pi-history .pi-h-records td { overflow-wrap: anywhere; }
+.pi-history .pi-h-records :is(th,td) { overflow-wrap: normal; }
+@container (max-width: 760px) {
+  .pi-history .pi-h-records tr td { flex-wrap: wrap; overflow-wrap: anywhere; }
+}

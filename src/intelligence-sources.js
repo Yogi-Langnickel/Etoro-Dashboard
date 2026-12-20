@@ -11,6 +11,9 @@
   const equities = [
     {
       ...equity, symbol: "MSFT", name: "Microsoft", cik: 789019,
+      performance: performance(["2021-06-30", "2022-06-30", "2023-06-30", "2024-06-30", "2025-06-30", "2026-06-30"],
+        [100, 95.59, 127.97, 169.27, 189.82, 143.49], [100, 89.38, 106.90, 133.15, 153.34, 187.57],
+        "https://www.microsoft.com/investor/reports/ar26/index.html", "June 30 fiscal endpoints, including weekends."),
       signed: "2026-07-29",
       filing: edgar + "789019/000119312526323660/msft-20260630.htm",
       valuation: [
@@ -92,11 +95,11 @@
     }
   ].map(report);
 
-  // Item 5 of each linked 10-K. These are selected annual total-return
+  // Annual report or Item 5 of the linked 10-K. Selected annual total-return
   // observations, rounded as published. Labels denote reporting periods,
   // not exchange sessions or quoted prices. Each pair starts at USD 100.
-  function performance(periods, stock, index) {
-    return { benchmark: "S&P 500", rows: periods.map((period, i) => [period, stock[i], index[i]]) };
+  function performance(periods, stock, index, filing, basis) {
+    return { benchmark: "S&P 500", filing, basis, rows: periods.map((period, i) => [period, stock[i], index[i]]) };
   }
   const dec25 = ["2020-12", "2021-12", "2022-12", "2023-12", "2024-12", "2025-12"];
   const dec25Index = [100, 128.71, 105.40, 133.10, 166.40, 196.16];
@@ -120,6 +123,10 @@
   const reports = [
     report({
       symbol: "AMZN", name: "Amazon.com", sector: "Consumer discretionary", exchange: "Nasdaq", cik: 1018724,
+      performance: performance(["2020-12-31", "2021-12-31", "2022-12-30", "2023-12-29", "2024-12-31", "2025-12-31"],
+        [100, 102, 52, 93, 135, 142], [100, 129, 105, 133, 166, 196],
+        "https://s2.q4cdn.com/299287126/files/doc_financials/2026/ar/Amazon-2025-Annual-Report.pdf#page=91",
+        "Last US trading day of each December as specified by Amazon. Values rounded to whole dollars."),
       filing: edgar + "1018724/000101872426000004/amzn-20251231.htm", signed: "2026-02-05",
       earlier: { filing: edgar + "1018724/000101872424000008/amzn-20231231.htm", signed: "2024-02-01" },
       start: "2021-01-01", years: [
@@ -450,23 +457,33 @@
 
   // Matched common stocks only. These named positions are a subset of each disclosure.
   const base = { assetClass: "ETF", exchange: "NYSE Arca", asOf: "2026-09-30", geography: "United States", benchmark: "S&P 500", distributions: "Quarterly", segment: "US large companies" };
+  // Selected issuer fact sheet returns in percent, NAV then the fund's own
+  // benchmark. Keep calendar years separate from overlapping trailing periods.
   const funds = [
     { ...base, symbol: "IVV", name: "iShares Core S&P 500 ETF", fee: 0.03, tech: 39.65, pe: 30.28, count: 504, nav: 15.71, index: 15.74,
+      calendar: [[2021, 28.66, 28.71], [2022, -18.13, -18.11], [2023, 26.27, 26.29], [2024, 24.98, 25.02], [2025, 17.85, 17.88]],
+      annualized: [[3, 22.85, 22.87], [5, 13.76, 13.78], [10, 15.30, 15.32]],
       weights: { NVDA: 8.37, AAPL: 7.36, MSFT: 5.77, AMZN: 3.70, GOOGL: 3.06, AVGO: 2.53, GOOG: 2.45, META: 2.42, MU: 1.82, TSLA: 1.51 },
       url: iShares + "ivv-ishares-core-s-p-500-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "IVW", name: "iShares S&P 500 Growth ETF", benchmark: "S&P 500 Growth", segment: "US large growth companies", fee: 0.18, tech: 54.06, pe: 36.80, count: 151, nav: 18.21, index: 18.42,
+      calendar: [[2021, 31.76, 32.01], [2022, -29.51, -29.41], [2023, 29.80, 30.03], [2024, 35.81, 36.07], [2025, 21.95, 22.18]],
+      annualized: [[3, 28.24, 28.45], [5, 14.72, 14.91], [10, 17.78, 17.98]],
       weights: { NVDA: 15, MSFT: 10.33, AAPL: 6.59, GOOGL: 5.48, AVGO: 4.53, GOOG: 4.39, META: 4.34, AMZN: 3.52, MU: 3.26, AMD: 2.71 },
       url: iShares + "ivw-ishares-s-p-500-growth-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "IWB", name: "iShares Russell 1000 ETF", benchmark: "Russell 1000", segment: "US large and mid-size companies", fee: 0.15, tech: 37.86, pe: 29.48, count: 1023, nav: 14.84, index: 15.01,
+      calendar: [[2021, 26.27, 26.45], [2022, -19.24, -19.13], [2023, 26.40, 26.53], [2024, 24.33, 24.51], [2025, 17.19, 17.37]],
+      annualized: [[3, 22.31, 22.46], [5, 12.86, 13.01], [10, 14.89, 15.04]],
       weights: { NVDA: 7.57, AAPL: 6.84, MSFT: 5.41, AMZN: 3.43, GOOGL: 2.85, AVGO: 2.32, GOOG: 2.30, META: 2.26, MU: 1.71, TSLA: 1.47 },
       url: iShares + "iwb-ishares-russell-1000-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "SPY", name: "State Street SPDR S&P 500 ETF Trust", fee: 0.0945, tech: 39.71, count: 504, nav: 15.60, index: 15.74,
       weights: { NVDA: 8.38, AAPL: 7.37, MSFT: 5.77, AMZN: 3.71, GOOGL: 3.06, AVGO: 2.53, GOOG: 2.46, META: 2.42, MU: 1.82, TSLA: 1.52 },
       url: "https://www.ssga.com/library-content/products/factsheets/etfs/us/factsheet-us-en-spy.pdf", profile: "https://www.ssga.com/us/en/intermediary/etfs/state-street-spdr-sp-500-etf-trust-spy" },
     { ...base, symbol: "VOO", name: "Vanguard S&P 500 ETF", fee: 0.03, tech: 39.7, count: 505, nav: 15.70, index: 15.74,
+      annualized: [[3, 22.85, 22.89], [5, 13.75, 13.79], [10, 15.29, 15.33]],
       weights: { NVDA: 8.4, AAPL: 7.4, MSFT: 5.8, Alphabet: 5.5, AMZN: 3.7, AVGO: 2.5, META: 2.4, MU: 1.8, TSLA: 1.5, AMD: 1.5 },
       url: "https://workplace.vanguard.com/assets/corp/fund_communications/pdf_publish/us-products/fact-sheet/F0968.pdf" },
     { ...base, symbol: "QQQ", name: "Invesco QQQ ETF", exchange: "Nasdaq", geography: null, distributions: null, benchmark: "Nasdaq-100", segment: "large Nasdaq-listed non-financial companies", fee: 0.18, tech: 68, nav: 23.74, index: 24,
+      annualized: [[3, 28.05, 28.31], [5, 16.33, 16.56], [10, 20.91, 21.16]],
       weights: { NVDA: 8.33, AAPL: 7.35, MSFT: 5.76, MU: 5.02, AMD: 4.17, AMZN: 4.07, META: 3.26, GOOGL: 3.05, GOOG: 2.85, TSLA: 2.82 },
       url: "https://www.invesco.com/us-rest/contentdetail?contentId=841e411c-a1eb-4541-8cb8-0fa603abea81&dnsName=us", profile: "https://www.invesco.com/qqq-etf/en/about.html" }
   ];

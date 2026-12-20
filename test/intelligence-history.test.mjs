@@ -22,10 +22,10 @@ test("fixed crypto universe coalesces, drops unrelated keys and preserves numeri
   let calls = 0;
   const get = createCryptoHistory({ wait, now: () => now, fetchImpl: async (url, opts) => {
     calls++;
-    const group = ["btc,eth", "ltc,xrp,doge,ada,sol", "bch,dot,link,avax,xlm"][calls - 1];
+    const group = ["btc,eth", "ltc,xrp", "doge,ada", "sol,bch", "dot,link", "avax,xlm"][calls - 1];
     assert.equal(url, "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=" + group +
       "&metrics=PriceUSD" + (calls === 1 ? ",CapMrktCurUSD,SplyCur,AdrActCnt,TxCnt" : "") +
-      "&frequency=1d&page_size=10000&start_time=2021-01-31&end_time=2026-01-31");
+      "&frequency=1d&page_size=10000&start_time=2016-01-31&end_time=2026-01-31");
     assert.equal(opts.redirect, "error");
     assert.equal(opts.credentials, "omit");
     assert.equal(opts.headers, undefined);
@@ -35,9 +35,9 @@ test("fixed crypto universe coalesces, drops unrelated keys and preserves numeri
   const [data, other] = await Promise.all([get(), get()]);
   assert.equal(data, other);
   assert.equal(data, await get());
-  assert.equal(calls, 3);
+  assert.equal(calls, 6);
   assert.equal(data.assets.LTC[0].active, null);
-  assert.equal(data.assets.BCH[0].price, 10);
+  assert.equal(data.assets.SOL[0].price, 10);
   assert.equal(data.failed, 0);
   assert.deepEqual(data.assets.BTC[0], { date: "2026-01-01", price: 10, active: 0, supply: null, cap: null, transactions: null });
   const [btc, eth] = publicSeries({ ok: true, data });
@@ -338,7 +338,7 @@ test("a mid-refresh throttle preserves validated groups, stops further reads and
   } });
   const data = await get();
   assert.equal(calls, 2);
-  assert.equal(data.failed, 2);
+  assert.equal(data.failed, 5);
   assert.equal(data.limited, true);
   assert.equal(publicSeries({ ok: true, data })[0].count, 30);
   time += 120000;
@@ -381,10 +381,66 @@ test("trailing returns use calendar anniversaries, require every expected sessio
   assert.deepEqual([...rollingChanges(partial, 2)], [null, null, null, null, null, 100]);
 });
 
-test("the five-year request includes the matching anniversary base even after leap day", async () => {
+test("the ten-year request includes the matching anniversary base even after leap day", async () => {
   const get = createCryptoHistory({ wait, now: () => Date.parse("2024-03-01T12:00:00Z"), fetchImpl: async url => {
-    assert.match(url, /start_time=2019-02-28&end_time=2024-02-29/);
+    assert.match(url, /start_time=2014-02-28&end_time=2024-02-29/);
     return new Response(null, { status: 429 });
   } });
   await assert.rejects(get(), { status: 429 });
+});
+
+test("broker windows clip excess candle counts to elapsed UTC months and disclose short spans", async () => {
+  const elements = [];
+  const createElement = () => {
+    const el = { isConnected: true, append() {}, setAttribute() {}, replaceChildren() {},
+      addEventListener(name, handler) { this[name] = handler; } };
+    elements.push(el);
+    return el;
+  };
+  let times;
+  const context = {
+    document: { createElement, createElementNS: createElement },
+    loadHoldingHistory: async (_, period) => ({
+      points: times.map((at, i) => ({ at, close: 100 + i })),
+      interval: ["5y", "max"].includes(period) ? "OneWeek" : "OneDay",
+      cache: { state: "stale", cachedAt: "2026-03-31T12:00:00Z" }
+    })
+  };
+  runInNewContext(source, context);
+  context.PortfolioHistory.render({ replaceChildren() {} }, { row: { symbol: "AAA" } });
+  const status = elements.find(el => el.textContent?.startsWith("Choose a window"));
+  const click = label => elements.find(el => el.textContent === label).click();
+  assert.ok(elements.some(el => /up to 1,000 weekly candles/.test(el.textContent)));
+  times = ["2024-02-29T11:59:59Z", "2024-02-29T12:00:00Z", "2024-03-31T12:00:00Z"];
+  await click("1 month");
+  assert.match(status.textContent, /2 daily candles · UTC starts 2024-02-29 to 2024-03-31/);
+  assert.doesNotMatch(status.textContent, /shorter/);
+  times = ["2022-09-30T12:00:00Z", "2023-02-28T12:00:00Z", "2024-02-29T12:00:00Z"];
+  await click("1 year");
+  assert.match(status.textContent, /2 daily candles · UTC starts 2023-02-28 to 2024-02-29/);
+  times = ["2018-05-01T00:00:00Z", "2020-03-01T00:00:00Z", "2025-02-28T00:00:00Z"];
+  await click("5 years");
+  assert.match(status.textContent, /2 weekly candles · UTC starts 2020-03-01 to 2025-02-28 · shorter than 5 years/);
+  await click("Max window");
+  assert.match(status.textContent, /3 weekly candles · UTC starts 2018-05-01 to 2025-02-28/);
+  await click("1 month");
+  assert.match(status.textContent, /1 daily candle · .*shorter than 1 month/);
+});
+
+test("only Coin Metrics Max and recovery may start at the first observed price", () => {
+  const { trailing, recovery } = sandbox.PortfolioHistory;
+  const token = prices => series(prices, { exchange: "Coin Metrics", basis: "PriceUSD", records: new Map() });
+  const asset = token([null, null, 100, 60, 125]);
+  assert.equal(asset.dates[0], "2026-01-01");
+  assert.equal(asset.dates.length - asset.observed, 2);
+  assert.equal(trailing(asset, 0).from, "2026-01-03");
+  assert.equal(trailing(asset, 0).change, 25);
+  assert.equal(recovery(asset).days, 1);
+  assert.equal(recovery(asset).peak, "2026-01-03");
+  assert.equal(trailing(asset, 1), null);
+  for (const partial of [token([null, 100, null, 60, 125]), token([null, 100, 60, 125, null]),
+    token([null, null]), series([null, 100, 60, 125])]) {
+    assert.equal(trailing(partial, 0), null);
+    assert.equal(recovery(partial), null);
+  }
 });

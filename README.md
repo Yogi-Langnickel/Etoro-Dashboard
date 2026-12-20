@@ -40,7 +40,10 @@ in-memory cache/backoff metadata is allowed for freshness and rate-limit
 protection; account-linked history belongs in a separately reviewed
 Money-maker worker store if it is needed later.
 
-## Portfolio Intelligence and Investment Research v1.1
+## Portfolio Intelligence and Investment Research v1.3
+
+Run `npm ci` in the Dashboard checkout after updating. The annual filing
+archive needs the pinned Parquet reader.
 
 In Yogi OS, choose **eToro Dashboard**. If you started Yogi OS before
 updating, quit and reopen it to restart the managed server. The standalone
@@ -60,11 +63,15 @@ Coin Metrics.
    issuer, instrument and venue before confirming a match. A conflicting
    listing stays separate. **Browse public research** opens the included
    library independently of the portfolio.
-1. **Refresh US filings** requests the same public SEC directory and annual
-   facts across the market for everyone. Matching happens locally. An access
-   limit, missing facts or absent listing can leave gaps. Check the fiscal
-   period and accession before comparing figures. A reporting period end is
-   different from the date a filing became public.
+1. **Coverage → Refresh public research** loads fixed public sources.
+   Matching happens locally. **Refresh US filings** checks SEC frames and
+   JANalytics independently. **Refresh annual archive** reads about 59 MB
+   on first use. Browse up to ten annual periods of SEC-derived tags.
+   Check the fiscal end, filing date, currency and accession. Foreign issuer
+   links can establish company evidence without identifying a security.
+1. **Compare** places two to five holdings or public instruments side by
+   side. Check the evidence and units before comparing trends. Missing
+   measures, incompatible bases and listing conflicts stay visible.
 1. **Simulator** compares editable illustrations A and B. For supported
    positions, A starts with 1,000 in new funding and the same purchase amount
    in display currency. B starts at zero. For GBX prices, FX is per penny
@@ -80,7 +87,9 @@ Coin Metrics.
 1. **History** starts with the selected instrument. Choose a window to load
    eToro candles. These show price observations only. Use eligible public
    histories for drawdowns, volatility and rolling correlations. Public
-   comparisons are independent of broker values.
+   comparisons are independent of broker values. For eligible periods,
+   inspect the local return, dated ECB fixings, currency movement and
+   interaction that produce the AUD return.
 
 ### What the data cover
 
@@ -108,6 +117,9 @@ Coin Metrics.
   liabilities when comparable.
   Selected US GAAP tags only. Frames may include later revisions. No automatic
   valuation or investment narrative.
+- [Annual filing archive](https://huggingface.co/datasets/ZanderL1337/financial-fundamentals/tree/52ffbbfad9272e6c35fd0e93053b8854033a2384)
+  A fixed secondary edition of US GAAP and IFRS facts. Tagged amounts may
+  be partial or revised. Check the filing before relying on totals.
 - **Issuer disclosures for IVV, IVW, IWB, SPY, VOO and QQQ**
   Benchmark, fees, tracking difference and disclosed top holdings at 30
   September 2026.
@@ -118,17 +130,16 @@ Coin Metrics.
   A trust's creations and redemptions cannot identify buyers or measure all
   demand.
 - [Coin Metrics Community](https://community-api.coinmetrics.io/v4/)
-  Five years of completed UTC days requested for both assets, including USD
-  reference prices, supply, market cap, active addresses and transactions
-  where supplied.
+  Up to ten years of completed UTC daily USD references for a fixed list
+  of twelve assets. BTC and ETH also include supply, market cap, active
+  addresses and transactions where supplied.
   [Non-commercial terms](https://creativecommons.org/licenses/by-nc/4.0/).
   No verified realised price, MVRV or holder cohorts.
 
 The dated library in `src/intelligence-sources.js` links to underlying
 publications. It has no automatic updates. No broker holdings, file contents
-or simulation inputs go to public research services. **Load BTC + ETH history**
-requests the same two assets for everyone through the local server. These
-views do not use Research Desk fixtures or Money Maker diagnostics.
+or simulation inputs go to public research services. These views
+do not use Research Desk fixtures or Money Maker diagnostics.
 
 ### Local public files
 
@@ -249,8 +260,8 @@ repo-local docs links are compatibility paths and may point to another branch;
 they do not establish current contracts. The portable [design
 baton](docs/designs/2026-10-04-ui-presentation/README.md) remains here. The earlier
 [v1 baton](docs/designs/2026-10-04-portfolio-completeness-v1/README.md) is historical.
-For v1.1 acceptance criteria and source limitations, see
-`validation/2026-12-20-portfolio-v11.md` under the canonical project memory.
+For v1.3 acceptance criteria and source limitations, see
+`validation/2026-12-21-portfolio-v13.md` under the canonical project memory.
 The delivery report records the checks performed, private Demo assessment,
 review outcomes, CI and remote revisions. Offline success alone cannot
 establish live parity. Money Maker collection and training remain separate.
@@ -260,8 +271,8 @@ establish live parity. Money Maker collection and training remain separate.
 The current source of truth is the [eToro Developer Portal](https://api-portal.etoro.com/),
 its [documentation index](https://api-portal.etoro.com/llms.txt), and the
 [Agent Skill landing page](https://api-portal.etoro.com/core/ai-agents/etoro-skill).
-As rediscovered through the official MCP catalog on 2026-12-20, the API identifies
-version `v1.473.0` and Agent Skill version `1.23.17`.
+As rediscovered through the official MCP catalog on 2026-12-21, the API identifies
+version `v1.478.0` and Agent Skill version `1.23.17`.
 Its MCP server is `https://mcp.public-api.etoro.com`.
 
 Those references do not authorize MCP installation, credential use, provider
@@ -578,6 +589,11 @@ installation and optionally supply an absolute Chromium executable path.
 ```sh
 node scripts/validate-intelligence-browser.mjs /absolute/path/to/playwright/index.mjs
 ```
+
+For an authorised network check, `node scripts/verify-market-sample.mjs --public-demo`
+checks four fixed public EODHD demo series against sessions, corporate
+actions and historical ECB rates. It runs separately from the offline
+suite. It neither imports production prices nor establishes usage rights.
 
 Generated Money-maker schema, immutable provenance and artifact SHA-256 checks
 are mandatory, including in standalone checkouts. Optional producer verification

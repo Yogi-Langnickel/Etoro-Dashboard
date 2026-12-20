@@ -4,7 +4,7 @@ import { createPublicUniverseReader } from "../src/public-universe.mjs";
 
 const now = () => Date.parse("2026-07-01T01:00:00.000Z");
 const base = {
-  Ticker: "SYN", "SEC Name": "Synthetic, Inc.", "SEC Company Name": "Synthetic, Inc.",
+  Ticker: "SYN", "Security Name": "Domestic", "SEC Name": "Synthetic, Inc.", "SEC Company Name": "Synthetic, Inc.",
   CIK: "123", Exchange: "NYSE", "SEC Exchange": "NYSE", "SEC Exchanges": "Nasdaq, NYSE",
   "SEC Tickers": "SYNB, SYN", "Security Type": "Common Stock", "SIC Code": "3663.0", "Latest Annual Form": "10-K",
   "Profile Fetched": "2026-06-01", "Entity Type": "operating", Unknown: 'ignore "unsupported"\ncolumns',
@@ -82,4 +82,16 @@ test("one bounded request coalesces, respects Retry-After, omits credentials and
   for (const fetchImpl of [() => new Promise(() => {}), () => new Response(csv({}), { headers: { "content-length": "10000001" } })]) {
     await assert.rejects(createPublicUniverseReader({ now, fetchImpl, timeoutMs: 30 })(), { status: 503 });
   }
+});
+
+test("foreign profiles supply separate listing evidence only, never assumed USD facts or depositary conversions", async () => {
+  const foreign = { Ticker: "OTH", "SEC Tickers": "OTH", "SEC Exchanges": "NYSE", CIK: "456",
+    "Latest Annual Form": "20-F", "Security Type": "Ordinary Shares", "Security Name": "Synthetic Ordinary Shares" };
+  const input = patch => csv({}, { ...foreign, ...patch });
+  const response = await read(input({}));
+  assert.equal(response.rows.length, 1);
+  assert.deepEqual(response.foreign, [{ symbol: "OTH", exchange: "NYSE", name: "Synthetic, Inc.",
+    cik: 456, profileDate: "2026-06-01", form: "20-F" }]);
+  for (const patch of [{ "Security Name": "Synthetic ADR" }, { "Security Name": "Ordinary Shares Class A" },
+    { "Security Type": "ADR" }, { "SEC Exchange": "Nasdaq" }]) assert.deepEqual((await read(input(patch))).foreign, []);
 });

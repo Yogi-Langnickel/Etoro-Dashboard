@@ -1,3 +1,5 @@
+import { createFilingHistoryReader } from "./filing-history.mjs";
+import { createFxHistory } from "./fx-history.mjs";
 import { createEcbReferenceAdapter } from "./ecb-fx.mjs";
 import { denyOfflineProviderFetch, loadOfflineEtoroConfig } from "./offline-config.mjs";
 import { createPublicUniverseReader } from "./public-universe.mjs";
@@ -56,6 +58,8 @@ export { createReadOnlyProviderCache } from "./provider-read-cache.mjs";
 const STATIC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 const DEFAULT_PORT = 4173;
 const publicFxReference = createEcbReferenceAdapter();
+const publicFxHistory = createFxHistory();
+const publicFilingHistory = createFilingHistoryReader();
 const publicCryptoHistory = createCryptoHistory();
 const publicAnnualFacts = createAnnualFactsReader();
 const publicUniverse = createPublicUniverseReader();
@@ -63,6 +67,8 @@ const publicUniverse = createPublicUniverseReader();
 export const INTERNAL_API_ROUTES = Object.freeze([
   "/api/health",
   "/api/fx/reference",
+  "/api/research/fx-history",
+  "/api/research/filing-history",
   "/api/research/crypto-history",
   "/api/research/annual-facts",
   "/api/research/public-universe",
@@ -150,9 +156,11 @@ const STATIC_FILES = new Map([
   ["/browser-fixtures.js", "browser-fixtures.js"],
   ["/browser-contracts.js", "browser-contracts.js"],
   ["/app.js", "app.js"],
+  ["/intelligence-compare.js", "intelligence-compare.js"],
   ["/intelligence.js", "intelligence.js"],
   ["/intelligence.css", "intelligence.css"],
   ["/intelligence-sources.js", "intelligence-sources.js"],
+  ["/intelligence-issuers.js", "intelligence-issuers.js"],
   ["/intelligence-research.js", "intelligence-research.js"],
   ["/intelligence-research.css", "intelligence-research.css"],
   ["/intelligence-simulator.js", "intelligence-simulator.js"],
@@ -615,9 +623,15 @@ async function handleApiRoute(pathname, response, options) {
     return;
   }
 
-  const universe = pathname === "/api/research/public-universe";
-  if (universe || pathname === "/api/research/crypto-history" || pathname === "/api/research/annual-facts") {
-    const annual = pathname === "/api/research/annual-facts";
+  const source = {
+    "/api/research/fx-history": ["FX_HISTORY", options.fetchFxHistory ?? publicFxHistory],
+    "/api/research/filing-history": ["FILING_HISTORY", options.fetchFilingHistory ?? publicFilingHistory],
+    "/api/research/annual-facts": ["FACTS", options.fetchAnnualFacts ?? publicAnnualFacts],
+    "/api/research/public-universe": ["UNIVERSE", options.fetchPublicUniverse ?? publicUniverse],
+    "/api/research/crypto-history": ["HISTORY", options.fetchCryptoHistory ?? publicCryptoHistory],
+  }[pathname];
+  if (source) {
+    const [prefix, read] = source;
     if (options.searchParams.size || getRequestHeader(options.request, "transfer-encoding") ||
         Number(getRequestHeader(options.request, "content-length") ?? "0") !== 0 || options.request.body) {
       sendJson(response, 400, { ok: false, error: { code: "NO_QUERY_ALLOWED" } });
@@ -626,16 +640,14 @@ async function handleApiRoute(pathname, response, options) {
     try {
       // The managed offline runner may predate individual public adapters.
       if (loadConfig === loadOfflineEtoroConfig || fetchEndpoint === denyOfflineProviderFetch) await denyOfflineProviderFetch();
-      const read = universe ? options.fetchPublicUniverse ?? publicUniverse :
-        annual ? options.fetchAnnualFacts ?? publicAnnualFacts : options.fetchCryptoHistory ?? publicCryptoHistory;
       sendJson(response, 200, { ok: true, data: await read() });
     } catch (error) {
-      if (annual && error?.status === 403) {
+      if (prefix === "FACTS" && error?.status === 403) {
         sendJson(response, 403, { ok: false, error: { code: "FACTS_ACCESS_DENIED" } });
         return;
       }
       const limited = error?.status === 429;
-      const code = (universe ? "UNIVERSE" : annual ? "FACTS" : "HISTORY") + (limited ? "_RATE_LIMITED" : "_UNAVAILABLE");
+      const code = prefix + (limited ? "_RATE_LIMITED" : "_UNAVAILABLE");
       sendJson(response, limited ? 429 : 503, { ok: false, error: { code } });
     }
     return;

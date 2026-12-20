@@ -54,9 +54,18 @@ function listing(get, symbol, today) {
   if (!/^[1-9]\d{0,9}$/.test(cik) || !name.trim() || name.length > 140 || /[\p{Cc}\p{Cf}]/u.test(name) ||
       name !== get("SEC Name") || !["NYSE", "Nasdaq"].includes(exchange) ||
       get("Exchange") !== exchange.toUpperCase() || index < 0 || tickers.lastIndexOf(symbol) !== index ||
-      tickers.length !== venues.length || venues[index] !== exchange || get("Security Type") !== "Common Stock" ||
-      !["10-K", "10-K/A"].includes(get("Latest Annual Form")) || get("Entity Type") !== "operating" ||
-      !date(get("Profile Fetched"), today)) return null;
+      tickers.length !== venues.length || venues[index] !== exchange || !date(get("Profile Fetched"), today)) return null;
+  const form = get("Latest Annual Form").split("/")[0];
+  // Foreign issuers supply identity only. No assumption that these CSV
+  // amounts are dollars or that receipts equal the underlying common stock.
+  if (["20-F", "40-F"].includes(form) && [form, form + "/A"].includes(get("Latest Annual Form")) &&
+      ["Ordinary Shares", "Common Stock"].includes(get("Security Type")) &&
+      ["operating", "other"].includes(get("Entity Type")) &&
+      get("Security Name") && !/\b(class|ads|adr|depositary|depository|preferred|units|warrants)\b/i.test(get("Security Name"))) {
+    return { symbol, exchange, name, cik: Number(cik), profileDate: get("Profile Fetched"), form };
+  }
+  if (get("Security Type") !== "Common Stock" || !["10-K", "10-K/A"].includes(get("Latest Annual Form")) ||
+      get("Entity Type") !== "operating") return null;
   const facts = {};
   const sic = get("SIC Code");
   // The publisher's chosen revenue tag can be only a subset of a financial
@@ -103,9 +112,11 @@ function normalize(text, receivedAt) {
     }
     unique.set(symbol, unique.has(symbol) ? null : item);
   }
-  const rows = [...unique.values()].filter(item => item && issuers.get(item.cik) === item.name);
+  const accepted = [...unique.values()].filter(item => item && issuers.get(item.cik) === item.name);
+  const rows = accepted.filter(item => !item.form);
+  const foreign = accepted.filter(item => item.form);
   if (!rows.length) throw unavailable();
-  return { source: "JANalytics", receivedAt, rows };
+  return { source: "JANalytics", receivedAt, rows, foreign };
 }
 
 async function load(fetchImpl, now, signal) {

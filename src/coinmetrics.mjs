@@ -1,10 +1,13 @@
-// Each fixed group stays below 10,000 daily records over five years.
+// Each fixed group stays below 10,000 daily records over ten years.
 // Only the original pair has network metrics. No browser inputs or account data.
 import { setTimeout as sleep } from "node:timers/promises";
 const groups = [
   { assets: ["btc", "eth"], network: true },
-  { assets: ["ltc", "xrp", "doge", "ada", "sol"] },
-  { assets: ["bch", "dot", "link", "avax", "xlm"] },
+  { assets: ["ltc", "xrp"] },
+  { assets: ["doge", "ada"] },
+  { assets: ["sol", "bch"] },
+  { assets: ["dot", "link"] },
+  { assets: ["avax", "xlm"] },
 ];
 const day = 86_400_000;
 const maxBytes = 2_000_000;
@@ -13,9 +16,9 @@ const unavailable = (status = 503) => Object.assign(new Error("Public history un
 
 function range(now) {
   const end = Math.floor(now / day) * day - day;
-  // Include the base observation for an exact five-year return.
+  // Include the base observation for an exact ten-year return.
   const from = new Date(end), month = from.getUTCMonth();
-  from.setUTCFullYear(from.getUTCFullYear() - 5);
+  from.setUTCFullYear(from.getUTCFullYear() - 10);
   if (from.getUTCMonth() !== month) from.setUTCDate(0); // Leap day → 28 February.
   return { start: isoDay(from), end: isoDay(end) };
 }
@@ -29,7 +32,7 @@ function decimal(input, count = false) {
 }
 
 function normalize(payload, { start, end }, group) {
-  if (!Array.isArray(payload?.data) || payload.data.length > 1830 * group.assets.length || payload.next_page_token || payload.next_page_url || payload.error) throw unavailable();
+  if (!Array.isArray(payload?.data) || payload.data.length > 3655 * group.assets.length || payload.next_page_token || payload.next_page_url || payload.error) throw unavailable();
   const assets = Object.fromEntries(group.assets.map(asset => [asset.toUpperCase(), []]));
   for (const row of payload.data) {
     if (!group.assets.includes(row?.asset) || typeof row.time !== "string" ||
@@ -60,7 +63,7 @@ async function boundedJson(response) {
   return JSON.parse(body + decoder.decode());
 }
 
-export function createCryptoHistory({ fetchImpl = fetch, now = Date.now, timeoutMs = 35000, wait = sleep } = {}) {
+export function createCryptoHistory({ fetchImpl = fetch, now = Date.now, timeoutMs = 60000, wait = sleep } = {}) {
   let cached, pending, next = 0, status = 503;
   return async () => {
     const at = now();
