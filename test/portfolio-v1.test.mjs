@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { credentialsForEnvironment } from "../src/etoro-config.mjs";
-import { fetchPortfolioSnapshot } from "../src/etoro-client.mjs";
+import { fetchPortfolioSnapshot, READ_ONLY_ENDPOINTS } from "../src/etoro-client.mjs";
 import { normalizeAggregatePortfolio, normalizeInstrumentBreakdown, composePortfolioSnapshot } from "../src/portfolio-contract.mjs";
 const at = "2026-10-02T12:00:00Z";
 export const aggregateItem = (id = 1, patch = {}) => ({ instrumentId: id, assetCurrency: "USD", totalMarginAccountCurrency: 100, accountCurrencyReturn: -5, liquidationValueAccountCurrency: 95, netUnits: 0.125, netContracts: 0.125, netCurrentExposureAccountCurrency: 95, netAvgOpenRate: 0.00012345, ...patch });
@@ -181,16 +181,22 @@ test("unknown source timezone only removes its clock, and omitted copy instrumen
   assert.equal(zero.instruments.length, 1); assert.equal(zero.coverage.copyInstrumentCount, 0); assert.equal(zero.coverage.manualHoldingsStatus, "incomplete");
 });
 
-test("Demo aggregate requires read scope, Real explicitly supports the alternative write scope, optional metadata auth failures retain values", async () => {
-  let calls = 0;
-  await assert.rejects(fetchPortfolioSnapshot("demo", { fetchEndpoint: async () => { calls++; return { data: { demoCid: 2, scopes: ["etoro-public:trade.demo:write"] } }; } }), (error) => error.code === "ETORO_SCOPE_MISSING");
-  assert.equal(calls, 1);
+test("both aggregates require matching read scope, optional metadata auth failures retain values", async () => {
+  for (const profile of ["demo", "real"]) {
+    let calls = 0;
+    await assert.rejects(fetchPortfolioSnapshot(profile, { fetchEndpoint: async () => {
+      calls++;
+      return { data: { realCid: 2, demoCid: 2, scopes: [`etoro-public:trade.${profile}:write`] } };
+    } }), (error) => error.code === "ETORO_SCOPE_MISSING");
+    assert.equal(calls, 1);
+  }
   for (const status of [401, 403]) {
     const dto = await fetchPortfolioSnapshot("real", { fetchEndpoint: async (endpoint) => {
-      if (endpoint === "privateIdentity") return { data: { realCid: 2, scopes: ["etoro-public:trade.real:write"] } };
+      if (endpoint === "privateIdentity") return { data: { realCid: 2, scopes: ["etoro-public:trade.real:read"] } };
       if (endpoint === "realAggregatePortfolio") return { data: normalizeAggregatePortfolio(aggregatePayload()) };
+      if (endpoint === "realInstrumentBreakdown") return { data: normalizeInstrumentBreakdown(breakdownPayload()) };
       if (endpoint === "portfolioMetadata") throw Object.assign(new Error("private auth"), { status });
-      throw new Error("Write-only token must not attempt the read-only breakdown");
+      assert.fail("No catalog can be resolved without instrument metadata");
     } });
     assert.equal(dto.data.equity, 115); assert.equal(dto.data.instruments[0].investedValue, 100);
     assert.equal(dto.data.coverage.metadataStatus, "authorization-degraded"); assert.match(dto.data.instruments[0].fieldReasons.symbol, /authorization/);
@@ -227,4 +233,118 @@ test("unresolved placeholders cannot collide with legitimate resolved symbols", 
   const dto = compose(aggregatePayload({ instrumentAggregates: [aggregateItem(1), aggregateItem(2)] }), null, [{ instrumentId: 1, symbol: "UNKNOWN.1" }]);
   assert.deepEqual(dto.instruments.map((row) => row.symbol), ["UNKNOWN.1", "UNKNOWN.2"]);
   assert.equal(dto.instruments[0].fieldReasons.symbol, undefined); assert.match(dto.instruments[1].fieldReasons.symbol, /metadata/);
+});
+
+// Synthetic documented v1 catalog shapes, never recorded provider responses.
+function displayRecord(instrumentID) {
+  return { instrumentID, symbolFull: `S${instrumentID}`, instrumentDisplayName: "Synthetic instrument",
+    instrumentTypeID: 31, exchangeID: 32, stocksIndustryId: 33 };
+}
+function syntheticCatalogs() {
+  return {
+    "instrument-types": { instrumentTypes: [{ instrumentTypeID: 31, instrumentTypeDescription: "Stocks" }] },
+    exchanges: { exchangeInfo: [{ exchangeID: 32, exchangeDescription: "Synthetic Exchange" }] },
+    "stocks-industries": { stocksIndustries: [{ industryID: 33, industryName: "Software & Services" }] },
+  };
+}
+async function catalogSnapshot({ count = 1, catalogs = syntheticCatalogs(), override, profile = "real", generation, clock = 0 } = {}) {
+  const reads = [];
+  const credentials = { baseUrl: "https://public-api.etoro.com", apiKey: "synthetic-api-key", userKey: "synthetic-user-key", credentialGeneration: generation };
+  const { data } = await fetchPortfolioSnapshot(profile, { credentials, now: () => clock, fetchImpl: async (url, init) => {
+    const route = url.pathname.split("/").at(-1);
+    reads.push({ route, method: init.method, redirect: init.redirect, query: url.search });
+    const replacement = override?.(route, reads);
+    if (replacement) return new Response(JSON.stringify(replacement.body), { status: replacement.status, headers: replacement.headers });
+    let response;
+    if (route === "me") response = { realCid: 2, demoCid: 2, scopes: [`etoro-public:trade.${profile}:read`] };
+    else if (route === "aggregate-portfolio") response = aggregatePayload({ instrumentAggregates: Array.from({ length: count }, (_, i) => aggregateItem(i + 1)) });
+    else if (route === "instrument-breakdown") response = breakdownPayload();
+    else if (route === "instruments") response = { instrumentDisplayDatas: url.searchParams.get("instrumentIds").split(",").map(id => displayRecord(Number(id))) };
+    else response = catalogs[route];
+    return new Response(JSON.stringify(response));
+  } });
+  return { data, reads };
+}
+
+test("catalog lookups use only evidenced IDs, fixed GET URLs and validated description mappings", async () => {
+  const { data, reads } = await catalogSnapshot();
+  assert.deepEqual(reads.map(r => r.route), ["me", "aggregate-portfolio", "instrument-breakdown", "instruments", "instrument-types", "exchanges", "stocks-industries"]);
+  assert.ok(reads.every(r => r.method === "GET" && r.redirect === "error"));
+  assert.ok(reads.slice(-3).every(r => !r.query));
+  const row = browserAccepts(data).instruments[0];
+  assert.deepEqual([row.assetClass, row.exchangeName, row.industryName], ["Equity", "Synthetic Exchange", "Software & Services"]);
+  assert.match(row.fieldSources.assetClass, /instrument-types/);
+  assert.doesNotMatch(JSON.stringify(data), /instrumentTypeID|exchangeID|industryID|typeKey|exchangeKey|industryKey|synthetic-api-key/i);
+  const normalize = READ_ONLY_ENDPOINTS.portfolioTypes.normalize;
+  for (const [label, expected] of [["ETF", "ETF"], ["CryptoCurrencies", "Crypto"], ["Stock options", null], [" ETF ", null], ["", null]]) {
+    assert.equal(normalize({ instrumentTypes: [{ instrumentTypeID: 31, instrumentTypeDescription: label }] }).get(31), expected);
+  }
+  const invalid = await catalogSnapshot({ override: route => route === "instruments" &&
+    { body: { instrumentDisplayDatas: [{ ...displayRecord(1), instrumentTypeID: "31", exchangeID: -1, stocksIndustryId: 0 }] } } });
+  assert.equal(invalid.reads.length, 4);
+  assert.equal(invalid.data.instruments[0].assetClass, null);
+  assert.equal(invalid.data.instruments[0].symbol, "S1");
+});
+
+test("ambiguous metadata, unsafe text and optional catalog failure cannot supply a guessed listing", async () => {
+  const catalogs = syntheticCatalogs();
+  catalogs["instrument-types"].instrumentTypes.push({ instrumentTypeID: 31, instrumentTypeDescription: "ETF" });
+  catalogs.exchanges.exchangeInfo[0].exchangeDescription = "<unsafe>";
+  const { data } = await catalogSnapshot({ catalogs });
+  const row = browserAccepts(data).instruments[0];
+  assert.equal(row.assetClass, null);
+  assert.equal(row.exchangeName, null);
+  assert.equal(row.industryName, "Software & Services");
+  assert.equal(row.unrealizedPnl, -5);
+  for (const status of [200, 403, 503]) {
+    const result = await catalogSnapshot({ override: route => route === "instrument-types" && { status, body: { unexpected: "private failure" } } });
+    const holding = browserAccepts(result.data).instruments[0];
+    assert.equal(holding.assetClass, null);
+    assert.match(holding.fieldReasons.assetClass, status === 403 ? /authorization/ : /unavailable/);
+    assert.equal(holding.exchangeName, "Synthetic Exchange");
+    assert.doesNotMatch(JSON.stringify(result.data), /private failure/);
+  }
+  const ambiguous = await catalogSnapshot({ count: 2, override: route => route === "instruments" && { body: { instrumentDisplayDatas: [
+    displayRecord(1), { ...displayRecord(1), symbolFull: "S2" }, displayRecord(2),
+  ] } } });
+  assert.ok(ambiguous.data.instruments.every(item => item.assetClass === null && item.fieldReasons.symbol));
+});
+
+test("shared 429 stops catalogs and later metadata reads, isolated by generation and profile", async () => {
+  const generation = "catalog-synthetic-generation";
+  const limited = await catalogSnapshot({ generation, override: route => route === "exchanges" && { status: 429, headers: { "retry-after": "3" } } });
+  assert.equal(limited.reads.at(-1).route, "exchanges");
+  const row = browserAccepts(limited.data).instruments[0];
+  assert.equal(row.assetClass, "Equity");
+  assert.match(row.fieldReasons.industryName, /rate-limited/);
+  assert.equal((await catalogSnapshot({ generation, clock: 2999 })).reads.length, 3);
+  assert.equal((await catalogSnapshot({ generation, clock: 2999, profile: "demo" })).reads.length, 7);
+  assert.equal((await catalogSnapshot({ generation: generation + "2", clock: 2999 })).reads.length, 7);
+  assert.equal((await catalogSnapshot({ generation, clock: 3000 })).reads.length, 7);
+  const midBatch = await catalogSnapshot({ count: 101, override: (route, reads) =>
+    route === "instruments" && reads.length === 5 && { status: 429 } });
+  assert.equal(midBatch.reads.length, 5);
+  assert.match(midBatch.data.instruments[0].fieldReasons.assetClass, /rate-limited/);
+});
+
+test("instrument resolution takes priority within eight reads even at 500 holdings", async () => {
+  for (const count of [200, 201, 301, 500]) {
+    const { data, reads } = await catalogSnapshot({ count });
+    assert.equal(reads.length, 8);
+    assert.equal(data.coverage.metadataResolvedCount, count);
+    const last = data.instruments.at(-1);
+    assert.equal(last.symbol, `S${count}`);
+    assert.equal(last.assetClass, count <= 400 ? "Equity" : null);
+    assert.equal(last.exchangeName, count <= 300 ? "Synthetic Exchange" : null);
+    if (count > 200) assert.match(last.fieldReasons.industryName, /read budget/);
+  }
+});
+
+test("browser rejects partial catalog groups, unknown classes, unsafe labels and unresolved attachment", async () => {
+  const { data } = await catalogSnapshot();
+  for (const patch of [{ assetClass: "Stocks" }, { exchangeName: " Market" }, { industryName: 10 }, { exchangeID: 32 }, { fieldReasons: { symbol: "Ambiguous" } }]) {
+    assert.throws(() => browserAccepts({ ...data, instruments: [{ ...data.instruments[0], ...patch }] }));
+  }
+  delete data.instruments[0].assetClass;
+  assert.throws(() => browserAccepts(data));
 });

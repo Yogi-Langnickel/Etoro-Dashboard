@@ -10,6 +10,7 @@ const server = createServer({
   moneyMakerStateRoot: process.env.DASHBOARD_OFFLINE_STATE_ROOT,
   fetchEndpoint: denyOfflineProviderFetch,
   fetchFxReference: denyOfflineProviderFetch,
+  fetchCryptoHistory: denyOfflineProviderFetch,
   loadConfig: loadOfflineEtoroConfig,
 });
 

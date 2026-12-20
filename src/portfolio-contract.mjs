@@ -91,7 +91,7 @@ export function composePortfolioSnapshot(environment, aggregate, breakdown, meta
   const byId = new Map(); const ambiguousIds = new Set(); const symbolIds = new Map(); const ambiguousSymbols = new Set();
   for (const item of metadata) {
     if (!boundedIds.has(item.instrumentId)) continue;
-    if (byId.has(item.instrumentId)) ambiguousIds.add(item.instrumentId);
+    if (item.ambiguous || byId.has(item.instrumentId)) ambiguousIds.add(item.instrumentId);
     if (symbolIds.has(item.symbol) && symbolIds.get(item.symbol) !== item.instrumentId) ambiguousSymbols.add(item.symbol);
     symbolIds.set(item.symbol, item.instrumentId); byId.set(item.instrumentId, item);
   }
@@ -124,6 +124,16 @@ export function composePortfolioSnapshot(environment, aggregate, breakdown, meta
     const symbol = info?.symbol ?? unknownSymbol();
     const reasons = {}; const sources = {};
     const row = { symbol, displayName: safeText(info?.displayName, info?.symbol ?? "Unresolved instrument"), scope };
+    for (const [field, source] of [
+      ["assetClass", "instrument-types.instrumentTypeDescription"],
+      ["exchangeName", "exchanges.exchangeDescription"],
+      ["industryName", "stocks-industries.industryName"],
+    ]) {
+      row[field] = info?.[field] ?? null;
+      sources[field] = `market-data.instruments + ${source}`;
+      if (row[field] === null) reasons[field] = info?.catalogReasons?.[field] ??
+        "No unique supported mapping from instrument metadata and eToro catalog.";
+    }
     const duplicateDirect = scope === "direct" && aggregates.length !== 1;
     for (const [key, [field, signed]] of Object.entries(fieldSpec)) {
       const values = aggregates.map((item) => {

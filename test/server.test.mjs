@@ -170,6 +170,7 @@ test("server exposes only internal API routes and no execution routes", () => {
   assert.deepEqual(INTERNAL_API_ROUTES, [
     "/api/health",
     "/api/fx/reference",
+    "/api/research/crypto-history",
     "/api/etoro/status",
     "/api/etoro/identity",
     "/api/etoro/demo/pnl",

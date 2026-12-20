@@ -1,4 +1,5 @@
 import { createEcbReferenceAdapter } from "./ecb-fx.mjs";
+import { createCryptoHistory } from "./coinmetrics.mjs";
 import { createMoneyMakerAdapter, BOT_CAPABILITY_REGISTRY, OfflineOperationError } from "./money-maker-adapter.mjs";
 import { createServer as createHttpServer } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -52,10 +53,12 @@ export { createReadOnlyProviderCache } from "./provider-read-cache.mjs";
 const STATIC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 const DEFAULT_PORT = 4173;
 const publicFxReference = createEcbReferenceAdapter();
+const publicCryptoHistory = createCryptoHistory();
 
 export const INTERNAL_API_ROUTES = Object.freeze([
   "/api/health",
   "/api/fx/reference",
+  "/api/research/crypto-history",
   "/api/etoro/status",
   "/api/etoro/identity",
   "/api/etoro/demo/pnl",
@@ -139,6 +142,15 @@ const STATIC_FILES = new Map([
   ["/browser-fixtures.js", "browser-fixtures.js"],
   ["/browser-contracts.js", "browser-contracts.js"],
   ["/app.js", "app.js"],
+  ["/intelligence.js", "intelligence.js"],
+  ["/intelligence.css", "intelligence.css"],
+  ["/intelligence-sources.js", "intelligence-sources.js"],
+  ["/intelligence-research.js", "intelligence-research.js"],
+  ["/intelligence-research.css", "intelligence-research.css"],
+  ["/intelligence-simulator.js", "intelligence-simulator.js"],
+  ["/intelligence-simulator.css", "intelligence-simulator.css"],
+  ["/intelligence-history.js", "intelligence-history.js"],
+  ["/intelligence-history.css", "intelligence-history.css"],
 ]);
 
 
@@ -592,6 +604,20 @@ async function handleApiRoute(pathname, response, options) {
       routes: INTERNAL_API_ROUTES,
       checkedAt: new Date().toISOString(),
     });
+    return;
+  }
+
+  if (pathname === "/api/research/crypto-history") {
+    if (options.searchParams.size) {
+      sendJson(response, 400, { ok: false, error: { code: "NO_QUERY_ALLOWED" } });
+      return;
+    }
+    try {
+      sendJson(response, 200, { ok: true, data: await (options.fetchCryptoHistory ?? publicCryptoHistory)() });
+    } catch (error) {
+      const limited = error?.status === 429;
+      sendJson(response, limited ? 429 : 503, { ok: false, error: { code: limited ? "HISTORY_RATE_LIMITED" : "HISTORY_UNAVAILABLE" } });
+    }
     return;
   }
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeAggregatePortfolio, normalizeInstrumentBreakdown, composePortfolioSnapshot } from "./portfolio-contract.mjs";
 import { DEFAULT_PROVIDER_FAILURE_BACKOFF_MS } from "./provider-read-cache.mjs";
+import { catalogKey, enrichCatalogs, portfolioCatalogs } from "./portfolio-catalog.mjs";
 
 const SENSITIVE_HEADER_NAMES = new Set(["x-api-key", "x-user-key", "authorization"]);
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -49,16 +50,28 @@ function breakdownPath(environment, params) {
   return `/api/v2/trading/info/${environment === "demo" ? "demo/" : ""}instrument-breakdown?conversionMode=eToroApp&positionLevel=Normal&orderLevel=Normal&mirrorLevel=Details`;
 }
 function normalizePortfolioMetadata(payload, params) {
-  if (!payload || !Array.isArray(payload.instrumentDisplayDatas)) throw new EtoroApiError("Instrument metadata response is invalid", { code: "ETORO_INVALID_INSTRUMENT_DISPLAY_RESPONSE" });
+  if (!Array.isArray(payload?.instrumentDisplayDatas) || payload.instrumentDisplayDatas.length > 1000) throw new EtoroApiError("Instrument metadata response is invalid", { code: "ETORO_INVALID_INSTRUMENT_DISPLAY_RESPONSE" });
   const requested = new Set(validatedInstrumentIds(params.instrumentIds));
+  const seen = new Set(), duplicate = new Set();
+  for (const item of payload.instrumentDisplayDatas) {
+    const id = catalogKey(item?.instrumentID);
+    if (seen.has(id)) duplicate.add(id);
+    seen.add(id);
+  }
   return { instruments: payload.instrumentDisplayDatas.flatMap((item) => {
-    const instrumentId = positiveInstrumentId(item?.instrumentID);
+    const instrumentId = catalogKey(item?.instrumentID);
     const symbol = typeof item?.symbolFull === "string" && SAFE_INSTRUMENT_SYMBOL.test(item.symbolFull) ? item.symbolFull : null;
-    return requested.has(instrumentId) && symbol ? [{ instrumentId, symbol, displayName: safeDisplayText(item.instrumentDisplayName, symbol) }] : [];
+    return requested.has(instrumentId) && symbol ? [{
+      ambiguous: duplicate.has(instrumentId),
+      instrumentId, symbol, displayName: safeDisplayText(item.instrumentDisplayName, symbol),
+      typeKey: catalogKey(item.instrumentTypeID), exchangeKey: catalogKey(item.exchangeID),
+      industryKey: catalogKey(item.stocksIndustryId),
+    }] : [];
   }) };
 }
 
 export const READ_ONLY_ENDPOINTS = Object.freeze({
+  ...portfolioCatalogs,
   privateIdentity: Object.freeze({ method: "GET", path: "/api/v1/me", normalize: normalizePrivateIdentity }),
   realAggregatePortfolio: Object.freeze({ method: "GET", path: "/api/v1/trading/info/aggregate-portfolio?conversionMode=eToroApp&pnlLevel=Pnl", normalize: normalizeAggregatePortfolio }),
   demoAggregatePortfolio: Object.freeze({ method: "GET", path: "/api/v1/trading/info/demo/aggregate-portfolio?conversionMode=eToroApp&pnlLevel=Pnl", normalize: normalizeAggregatePortfolio }),
@@ -675,7 +688,7 @@ async function enrichMissingDisplaySymbols(endpointName, payload, options) {
     symbolIds.set(item.symbol, item.instrumentId);
   }
   for (const item of candidates) {
-    if (byId.has(item.instrumentId)) duplicates.add(item.instrumentId);
+    if (item.ambiguous || byId.has(item.instrumentId)) duplicates.add(item.instrumentId);
     byId.set(item.instrumentId, item);
   }
   for (const [id, item] of byId) if (duplicates.has(id) || ambiguousSymbols.has(item.symbol)) byId.delete(id);
@@ -922,6 +935,7 @@ export async function fetchReadOnlyEndpoint(endpointName, options = {}) {
   try {
     const response = await fetchImpl(url, {
       method: "GET",
+      redirect: "error",
       headers,
       signal: controller.signal,
     });
@@ -993,27 +1007,27 @@ export async function fetchPortfolioSnapshot(environment, options = {}) {
     : fetchReadOnlyEndpoint(endpointName, { ...options, params });
   const identity = await read("privateIdentity");
   const scope = `etoro-public:trade.${environment}:read`;
-  if (!identity.data.scopes.includes(scope) && !(environment === "real" && identity.data.scopes.includes("etoro-public:trade.real:write"))) {
+  if (!identity.data.scopes.includes(scope)) {
     throw new EtoroApiError("Matching portfolio read scope is not granted", { code: "ETORO_SCOPE_MISSING", status: 403 });
   }
   const aggregate = await read(`${environment}AggregatePortfolio`);
   if (aggregate.data.cid !== identity.data[`${environment}Cid`]) throw new EtoroApiError("Portfolio account context did not match selected profile", { code: "ETORO_ACCOUNT_CONTEXT_MISMATCH" });
   if (!positiveInstrumentId(identity.data[`${environment}Cid`])) throw new EtoroApiError("Selected account reference is unavailable", { code: "ETORO_INVALID_IDENTITY_RESPONSE" });
   let breakdown = null;
-  let breakdownReason = "Matching instrument-breakdown read scope is not granted.";
-  if (identity.data.scopes.includes(scope)) {
-    try { breakdown = (await read(`${environment}InstrumentBreakdown`, { cid: aggregate.data.cid })).data; }
-    catch (error) {
-      breakdownReason = error?.status === 401 || error?.status === 403 ? "Instrument-breakdown authorization was rejected." : error?.status === 429 ? "Instrument-breakdown shared quota is temporarily rate-limited." : error?.code === "ETORO_TIMEOUT" ? "Instrument-breakdown request timed out." : /^ETORO_INVALID_/.test(error?.code ?? "") ? "Instrument-breakdown response failed documented contract validation." : "Instrument-breakdown provider is unavailable.";
-    }
+  let breakdownReason;
+  try { breakdown = (await read(`${environment}InstrumentBreakdown`, { cid: aggregate.data.cid })).data; }
+  catch (error) {
+    breakdownReason = error?.status === 401 || error?.status === 403 ? "Instrument-breakdown authorization was rejected." : error?.status === 429 ? "Instrument-breakdown shared quota is temporarily rate-limited." : error?.code === "ETORO_TIMEOUT" ? "Instrument-breakdown request timed out." : /^ETORO_INVALID_/.test(error?.code ?? "") ? "Instrument-breakdown response failed documented contract validation." : "Instrument-breakdown provider is unavailable.";
   }
   const ids = [...new Set(aggregate.data.rows.map(({ aggregate: item }) => positiveInstrumentId(item?.instrumentId)).filter((id) => id !== null))].slice(0, 500);
   const metadata = [];
   const metadataFailures = new Map();
   const now = typeof options.now === "function" ? options.now : Date.now;
   const deadlineKey = metadataDeadlineKey(environment, options.credentials);
+  let limited = false;
   for (let offset = 0; offset < ids.length; offset += 100) {
     if (deadlineKey && (portfolioMetadataDeadlines.get(deadlineKey) ?? 0) > now()) {
+      limited = true;
       for (const id of ids.slice(offset)) metadataFailures.set(id, "Instrument metadata not attempted during shared-quota rate-limit backoff; identity is unresolved.");
       break;
     }
@@ -1023,12 +1037,15 @@ export async function fetchPortfolioSnapshot(environment, options = {}) {
       const reason = error?.status === 401 || error?.status === 403 ? "Instrument metadata authorization was rejected; identity is unresolved." : error?.status === 429 ? "Instrument metadata shared quota is rate-limited; identity is unresolved." : /^ETORO_INVALID_/.test(error?.code ?? "") ? "Instrument metadata failed contract validation; identity is unresolved." : "Instrument metadata provider is unavailable; identity is unresolved.";
       for (const id of requestedIds) metadataFailures.set(id, reason);
       if (error?.status === 429) {
+        limited = true;
         deferPortfolioMetadata(deadlineKey, now(), error.retryAfterMs);
         for (const id of ids.slice(offset + 100)) metadataFailures.set(id, "Instrument metadata not attempted after shared-quota rate limit; identity is unresolved.");
         break;
       }
     }
   }
+  await enrichCatalogs(metadata, read, 5 - Math.ceil(ids.length / 100), limited,
+    retryAfterMs => deferPortfolioMetadata(deadlineKey, now(), retryAfterMs));
   return { data: composePortfolioSnapshot(environment, aggregate.data, breakdown, metadata, breakdownReason, metadataFailures), provider: { endpoint: "portfolioSnapshot", method: "GET", status: 200, receivedAt: new Date().toISOString(), durationMs: 0 } };
 }
 

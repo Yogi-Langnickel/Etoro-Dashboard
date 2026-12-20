@@ -1,0 +1,17 @@
+.pi-history { min-width: 0; overflow-wrap: anywhere; }
+.pi-history h3 { margin: 1rem 0 .6rem; }
+.pi-history a { color: #9ac6ff; }
+.pi-history pre { font-size: .825rem; white-space: pre-wrap; }
+.pi-history summary { cursor: pointer; padding: .65rem 0; }
+.pi-history input { max-width: 100%; }
+.pi-history .pi-scroll { margin: .75rem 0; max-height: 20rem; }
+.pi-history .pi-button { text-decoration: underline; color: #abd2ff; }
+.pi-history .pi-button:disabled { color: var(--muted); }
+.pi-history .pi-h-neg, .pi-history .pi-h-pos { display: block; padding: .45rem; border-radius: .3rem; font-variant-numeric: tabular-nums; }
+.pi-history .pi-h-neg { background: #73461b; }
+.pi-history .pi-h-pos { background: #194c78; }
+.pi-h-chart { margin: .8rem 0; padding: .65rem; border: 1px solid var(--line); border-radius: .5rem; }
+.pi-h-chart svg { display: block; width: 100%; background: var(--surface); }
+.pi-h-chart path { fill: none; stroke: var(--accent); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.pi-h-chart input[type=range] { min-width: 0; max-width: none; width: 100%; accent-color: var(--accent); padding: 0; margin: 0; }
+.pi-h-chart output { display: block; text-align: center; font-variant-numeric: tabular-nums; }

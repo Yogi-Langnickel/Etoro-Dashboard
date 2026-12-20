@@ -319,6 +319,17 @@ function applyInvestmentFreshness(now = Date.now()) {
     }
   }
   renderPresentationStatus(now);
+  syncIntelligence(now);
+}
+
+function syncIntelligence(now = Date.now()) {
+  const record = investmentFreshness.portfolio;
+  globalThis.PortfolioIntelligence?.sync({
+    view: record.view,
+    state: freshnessState(record, now),
+    preferred: preferredDisplayCurrency,
+    fx: fxCurrent(now) ? fxSnapshot : null,
+  });
 }
 
 function tableItemValue(kind, item, key) {
@@ -864,6 +875,7 @@ function appendPortfolioCell(row, value, className) {
 }
 
 function clearPortfolioBoundState() {
+  globalThis.PortfolioIntelligence?.reset();
   closePresentationDialogs({ restoreFocus: false });
   presentationReadFailure = null;
   investmentFreshness.portfolio = { view: null, pending: false, failed: false };
@@ -2488,6 +2500,17 @@ function collectBotConfig() {
   };
 }
 
+document.getElementById("portfolio-intelligence")?.addEventListener("toggle", () => syncIntelligence());
+for (const page of ["research", "simulator"]) {
+  document.getElementById(`intelligence-${page}-open`)?.addEventListener("click", () => {
+    const row = investmentFreshness.portfolio.view?.instruments.find((item) => portfolioRowKey(item) === selectedPortfolioKey);
+    if (!row || !globalThis.PortfolioIntelligence) return;
+    closePresentationDialog("portfolio-inspector", { restoreFocus: false });
+    document.getElementById("portfolio-intelligence").open = true;
+    syncIntelligence();
+    globalThis.PortfolioIntelligence.open(page, row);
+  });
+}
 document.getElementById("portfolio-display-currency")?.addEventListener("change", (event) => selectDisplayCurrency(event.target.value));
 for (const [id, delta] of [["portfolio-page-previous", -1], ["portfolio-page-next", 1]]) document.getElementById(id)?.addEventListener("click", () => { tableReview.portfolio.page += delta; applyTableReview("portfolio"); });
 document.querySelector(".inspector-jump")?.addEventListener("click", (event) => openPresentationDialog("portfolio-inspector", event.currentTarget));

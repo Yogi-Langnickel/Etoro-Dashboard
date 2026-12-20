@@ -11,14 +11,14 @@ runInNewContext(await readFile(new URL("../src/browser-contracts.js", import.met
 const normalizeBrowserPortfolio = browserContext.EtoroBrowserContracts.normalizeLivePortfolioPayload;
 const coverageCategory = (values) => values.length === 0 ? "no-rows" : values.every(Boolean) ? "all" : values.some(Boolean) ? "partial" : "none";
 const monetaryFields = ["equity", "availableCash", "usedMargin", "unrealizedPnl", "frozenCash", "mirrorCash", "accountBalance"];
-const instrumentFields = ["investedValue", "netValue", "unrealizedPnl", "unrealizedPnlPercent", "units", "netContracts", "averageOpenPrice", "currentPrice", "currentExposure", "positionCount", "assetCurrency"];
+const instrumentFields = ["investedValue", "netValue", "unrealizedPnl", "unrealizedPnlPercent", "units", "netContracts", "averageOpenPrice", "currentPrice", "currentExposure", "positionCount", "assetCurrency", "assetClass", "exchangeName", "industryName"];
 const category = (error) => error?.status === 401 ? "unauthorized" : error?.status === 403 ? "scope-rejected" : error?.status === 429 ? "rate-limited" : error?.code === "ETORO_TIMEOUT" ? "timeout" : /^ETORO_INVALID_/.test(error?.code ?? "") ? "invalid-contract" : error?.code === "ETORO_ACCOUNT_CONTEXT_MISMATCH" ? "account-context-mismatch" : error?.code === "ETORO_SCOPE_MISSING" ? "missing-scope" : "unavailable";
 const results = { mode: "read-only", retainedData: "assertions-only", budget: { maximumEtoroReadsPerProfile: 8, aggregatePoolReadsPerProfile: 1, breakdownPoolReadsPerProfile: 1, metadataPoolReadsPerProfile: 5, publicFxReads: 1 }, profiles: {} };
 try {
   const config = await loadEtoroConfig();
   for (const environment of ["real", "demo"]) {
     let reads = 0;
-    const assertions = { configured: false, matchingReadScope: false, aggregateAlternativeWriteScope: false, aggregateReceived: false, breakdownReceived: false, breakdownFailure: null };
+    const assertions = { configured: false, matchingReadScope: false, aggregateReceived: false, breakdownReceived: false, breakdownFailure: null };
     try {
       const credentials = credentialsForEnvironment(config, environment);
       assertions.configured = true;
@@ -29,7 +29,6 @@ try {
           const response = await fetchReadOnlyEndpoint(endpoint, options);
           if (endpoint === "privateIdentity") {
             assertions.matchingReadScope = response.data.scopes.includes(`etoro-public:trade.${environment}:read`);
-            assertions.aggregateAlternativeWriteScope = environment === "real" && response.data.scopes.includes(`etoro-public:trade.${environment}:write`);
           }
           if (endpoint.endsWith("AggregatePortfolio")) assertions.aggregateReceived = true;
           if (endpoint.endsWith("InstrumentBreakdown")) assertions.breakdownReceived = true;

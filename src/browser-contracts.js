@@ -268,6 +268,9 @@ function portfolioNumber(value, { negative = false } = {}) {
 }
 
 function validCurrency(value) { return typeof value === "string" && /^[A-Z]{3}$/.test(value); }
+function validCatalogLabel(value) {
+  return value === null || typeof value === "string" && value === value.trim() && /^[A-Za-z][A-Za-z0-9 .,&'()\/-]{0,79}$/.test(value);
+}
 function validFieldReasons(value, allowed) {
   return value && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([key, reason]) => allowed.includes(key) && typeof reason === "string" && reason.length > 0 && reason.length <= 240 && !/[\u0000-\u001F\u007F]/.test(reason));
 }
@@ -300,6 +303,14 @@ function normalizeLivePortfolioPayload(payload) {
   const instruments = data.instruments.map((instrument) => {
     const keys = ["symbol", "displayName", "positionCount", "units", "averageOpenPrice", "currentPrice", "investedValue", "netValue", "unrealizedPnl", "unrealizedPnlPercent", "allocationPercent", "completeness"];
     const added = ["scope", "assetCurrency", "netContracts", "currentExposure", "fieldReasons", "fieldSources", "positions", "positionsOmittedCount"];
+    if (extended && Object.hasOwn(instrument ?? {}, "assetClass")) {
+      added.push("assetClass", "exchangeName", "industryName");
+      if (![null, "Equity", "ETF", "Crypto", "Currency", "Index", "Commodity", "Bond", "Fund", "Futures", "Options"].includes(instrument.assetClass) ||
+          !validCatalogLabel(instrument.exchangeName) || !validCatalogLabel(instrument.industryName) ||
+          (instrument.fieldReasons?.symbol && [instrument.assetClass, instrument.exchangeName, instrument.industryName].some(value => value !== null))) {
+        throw new Error("Portfolio data is unavailable.");
+      }
+    }
     const key = `${instrument?.scope ?? "direct"}:${instrument?.symbol}`;
     if (!instrument || !(extended ? hasExactKeys(instrument, [...keys, ...added]) : hasExactKeys(instrument, keys)) || typeof instrument.symbol !== "string" || !/^[A-Z0-9][A-Z0-9._:/-]{0,31}$/.test(instrument.symbol) || rowKeys.has(key) ||
       typeof instrument.displayName !== "string" || !instrument.displayName.trim() || instrument.displayName.length > 120 || /[\u0000-\u001F\u007F]/.test(instrument.displayName) ||

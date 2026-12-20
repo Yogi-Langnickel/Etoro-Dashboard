@@ -30,9 +30,8 @@ available cash by positive equity. Largest holding ranks displayed instruments
 by instrument margin and divides by provider total used margin in v1; omitted
 or incomplete holdings may change that ranking. Direct, copy/mirror cash and
 frozen pending-order scopes are disclosed separately. Invested capital is not complete leveraged
-risk exposure. Instrument price history is not portfolio return history;
-historical performance, drawdown and dividends remain unavailable without the
-required evidence.
+risk exposure. Account return history, account drawdown and account dividend
+history remain unavailable. Intelligence analyses individual instruments.
 
 The dashboard does not durably store account-linked provider data. Short
 in-memory cache/backoff metadata is allowed for freshness and rate-limit
@@ -44,13 +43,110 @@ companyfacts normalizer. It exposes normalized coverage fields only and keeps
 live SEC fetching blocked until a server-side cache/rate-limit policy and SEC
 User-Agent contact value are configured.
 
+## Portfolio Intelligence and Investment Research v1
+
+With the dashboard running, open [Portfolio View](http://127.0.0.1:4173/)
+and expand **Portfolio Intelligence** above Statistics. In Yogi OS, open
+**eToro Dashboard** and use the same controls. A holding's inspector also has
+**Research holding** and **Simulate investment** shortcuts. For a credential-free
+look at the public library, start with `npm run start:offline`. Offline mode
+disables all provider reads, including FX and public crypto history.
+
+1. **Holdings overview** lets you filter by name, class or evidence gaps
+   and sort by value, share of equity, P/L or history. Check omitted counts
+   and scroll across to see evidence dates. Select a symbol to inspect it.
+   Intelligence prefers AUD when current ECB rates permit, respects an explicit
+   display choice and labels a fallback to account currency. Native rates stay
+   in their original units.
+1. **Research** separates facts, calculations and hypotheses. Check identity
+   before confirming a candidate. Known conflicts prevent a match. Open
+   **Browse public research** to inspect any publication independently.
+1. **Simulator** compares two local illustrations. Enter new funding and the
+   intended purchase separately. Leave funding at zero to use available cash.
+   Edit price, FX, fee, target, recurring payments, annual return and horizon
+   (1–30 years). **Copy A to B** lets you isolate one change. Use the chart
+   slider and expand the annual table for contributions and growth. Without
+   an eligible holding, **Standalone accumulation** uses only your AUD inputs.
+   It makes no claim about ownership, funding capacity or allocation.
+1. **Risk** shows coverage for each group, ranks covered instruments, estimates
+   overlap and applies a separate decline to each class. Presets range from
+   0% to 100%. Missing values stay outside the loss calculation. Check counts
+   before interpreting partial results.
+1. **History** supports a fixed public BTC and ETH comparison on request and
+   local public files. Select a series for drawdown or a pair for rolling
+   correlation. The research library and public comparisons work without
+   a portfolio. Neither creates a holding.
+
+### What the data cover
+
+| Evidence | Supported uses | Important limits |
+| --- | --- | --- |
+| eToro portfolio and catalogues | Account equity, available cash, trading margin, signed exposure, liquidation, native rates, class, industry and exchange where resolved | Read times differ. Unknown metadata stays visible. Asset denomination does not measure business currency risk. |
+| [ECB reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) | Indicative display currency per account unit | No transaction quotes or fees |
+| SEC filings and issuer releases for AAPL, MSFT and NVDA | Annual comparisons, margins, cash flow, share counts, dividends, borrowings, selected Form 4 observations, two historical P/E observations, risks and dated developments | Earnings used for fiscal close P/E appeared later. No implied typical valuation or insider sentiment. |
+| Issuer disclosures for IVV, IVW, IWB, SPY, VOO and QQQ | Benchmark, fees, tracking difference and disclosed top holdings at 30 September 2026 | Partial look-through. Overlap sums the smaller weight of each shared company on matching dates, combining Alphabet classes. |
+| BTC and ETH protocol and US trust filings | Supply mechanics, trust flows and dated token price observations | A trust's creations and redemptions cannot identify buyers or measure all demand. |
+| [Coin Metrics Community](https://community-api.coinmetrics.io/v4/) | Five years of completed UTC days requested for both assets, including USD reference prices, supply, market cap, active addresses and transactions where supplied | [Non-commercial terms](https://creativecommons.org/licenses/by-nc/4.0/). No verified realised price, MVRV or holder cohorts. |
+
+The dated library in `src/intelligence-sources.js` links to underlying
+publications. It has no automatic updates. No broker holdings, file contents
+or simulation inputs go to public research services. **Load BTC + ETH history**
+requests the same two assets for everyone through the local server. These
+views do not use Research Desk fixtures or Money Maker diagnostics.
+
+### Local public files
+
+- In Research, expand **Attach public US company facts locally** for a compatible
+  stock. Select an [SEC Companyfacts JSON file](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+  up to 20 MB, enter the independently checked issuer CIK and choose
+  **Review file**. Compare the declared accession, company and listing before
+  confirming. The reader supports selected USD US GAAP facts in one annual
+  10-K or amendment. It cannot authenticate a local file.
+- In History, expand **Compare local public equity or ETF histories**. Select
+  the displayed version 1 manifest and its CSVs together. Include every expected
+  session in the calendar, UTC source times, the market code, currency, price
+  basis and each file's SHA-256. Use `date,close,volume` with optional
+  `raw_close`. Leave missing observations blank. Limits are 12 series, 8,000
+  sessions and 8 MB in total. Confirm the listing before linking to a holding.
+  A digest checks consistency only. Verify rights, provenance and the calendar
+  independently. No account exports belong here.
+
+All file review happens in the browser. A new snapshot or profile clears
+local matches and series. Leaving a simulation can discard its edits.
+Historical correlations require the same exchange, currency, calendar and
+price basis and at least 20 shared adjacent log returns. Gaps break returns.
+Volatility is a daily sample statistic. The running high covers observed
+prices only. eToro candle currency, session and adjustment conventions remain
+unverified for these calculations.
+
+### Reading the scenarios
+
+Only reconciled direct, unleveraged real long positions qualify for purchases.
+Shorts, CFDs, mixed positions, copy purchases and incomplete lots are excluded.
+The overview can also value eligible copy holdings. Market share divides
+covered market value by positive provider equity. Statistics retains its
+separate margin measure. A partial portfolio is never scaled up to 100%.
+
+The assumed purchase price and FX revalue existing units first. The model
+adds funding once, pays the purchase and one-off fee from it first and uses
+existing available cash for any shortfall. Only the fee reduces equity at
+purchase. Fixed-funding target principal assumes the entered deposit. The
+fresh-only target solves for a new deposit including the fee. Break-even
+uses supported opening costs plus the new fee. Historical fees, taxes,
+spreads and sale costs remain unknown.
+
+Projections compound the assumed effective annual return at the selected
+frequency and add each future contribution at period end. FX stays fixed.
+The charts illustrate scenarios without predicting returns or placing orders.
+See the [visual and interaction guide](docs/designs/portfolio-intelligence/README.md).
+
 ## Portfolio Completeness And Display Currency v1
 
 The v1 implementation uses matching Real/Demo aggregate-portfolio reads
 for full account totals and instrument aggregates, plus v2 instrument-breakdown
 for supported native prices and position fields. Both use
-conversionMode=eToroApp. Real aggregate accepts matching read OR write; Demo
-aggregate and both breakdowns require matching read. Their provider times remain separate; the composite
+conversionMode=eToroApp. Both profiles require the matching read scope for
+aggregate and breakdown. Their provider times remain separate; the composite
 response is not an atomic snapshot. Instrument margin, liquidation value, P/L,
 signed exposure and net units/contracts retain distinct meanings. Direct
 holdings, copy holdings, mirror cash and frozen pending-order amounts do not
@@ -123,8 +219,8 @@ included.
 The current source of truth is the [eToro Developer Portal](https://api-portal.etoro.com/),
 its [documentation index](https://api-portal.etoro.com/llms.txt), and the
 [Agent Skill landing page](https://api-portal.etoro.com/core/ai-agents/etoro-skill).
-As rediscovered through the official MCP catalog on 2026-10-04, the API identifies
-version `v1.383.0` and Agent Skill version `1.21.0`.
+As rediscovered through the official MCP catalog on 2026-12-20, the API identifies
+version `v1.473.0` and Agent Skill version `1.23.17`.
 Its MCP server is `https://mcp.public-api.etoro.com`.
 
 Those references do not authorize MCP installation, credential use, provider
@@ -371,8 +467,8 @@ embedding.
 - Keep credentials and privileged API calls server-side.
 - Treat trading actions as opt-in, audited, and feature-gated.
 - Keep demo trade execution disabled until the ticket, confirmation, audit, and order-status flow are implemented.
-- Keep historical market-data/backtest work in Money-maker ahead of portfolio
-  persistence, reconciliation records, or demo execution.
+- Keep strategy backtesting in Money Maker. Portfolio Intelligence supports
+  descriptive instrument history without account persistence or execution.
 - Keep the repository safe to publish publicly by never committing secrets or private financial data.
 
 ## Current Recommendation
@@ -402,6 +498,13 @@ syntax checking, not static type checking. Use `npm run start:offline` for
 synthetic browser, error and race checks; it denies provider access despite
 ambient credentials. Live acceptance uses the normal server and reports only
 redacted assertions, without retained financial screenshots, traces or responses.
+
+For the Intelligence browser suite, point Node at an existing Playwright
+installation and optionally supply an absolute Chromium executable path.
+
+```sh
+node scripts/validate-intelligence-browser.mjs /absolute/path/to/playwright/index.mjs
+```
 
 Generated Money-maker schema, immutable provenance and artifact SHA-256 checks
 are mandatory, including in standalone checkouts. Optional producer verification

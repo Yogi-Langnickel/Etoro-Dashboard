@@ -6,7 +6,16 @@
     <title>eToro Portfolio View</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171b22'/%3E%3Cpath d='M8 17h4l3-7 4 13 3-6h2' fill='none' stroke='%2368a8ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./intelligence.css">
+    <link rel="stylesheet" href="./intelligence-research.css">
+    <link rel="stylesheet" href="./intelligence-simulator.css">
+    <link rel="stylesheet" href="./intelligence-history.css">
     <script src="./browser-contracts.js" defer></script>
+    <script src="./intelligence-sources.js" defer></script>
+    <script src="./intelligence-research.js" defer></script>
+    <script src="./intelligence-simulator.js" defer></script>
+    <script src="./intelligence-history.js" defer></script>
+    <script src="./intelligence.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -53,6 +62,23 @@
 
       <p class="portfolio-fx-caption tab-view" data-tab-panel="portfolio-view" id="portfolio-fx-basis" role="status">Awaiting account currency · FX reference unavailable</p>
       <p class="portfolio-visible-coverage tab-view" data-tab-panel="portfolio-view" id="portfolio-visible-coverage" aria-live="polite">No holding coverage available</p>
+      <details class="pi tab-view" data-tab-panel="portfolio-view" id="portfolio-intelligence">
+        <summary>Portfolio Intelligence <span>Research · Simulator · Risk</span></summary>
+        <div class="pi-body">
+          <div class="pi-toolbar">
+            <nav aria-label="Portfolio Intelligence views">
+              <button type="button" data-pi-page="overview" aria-pressed="true">Holdings overview</button>
+              <button type="button" data-pi-page="research" aria-pressed="false">Research</button>
+              <button type="button" data-pi-page="simulator" aria-pressed="false">Simulator</button>
+              <button type="button" data-pi-page="risk" aria-pressed="false">Risk</button>
+              <button type="button" data-pi-page="history" aria-pressed="false">History</button>
+            </nav>
+            <label>Holding <select id="intelligence-holding" disabled></select></label>
+          </div>
+          <p id="intelligence-source" class="pi-note" role="status">Waiting for the selected profile. Read only.</p>
+          <div id="intelligence-content" tabindex="-1"></div>
+        </div>
+      </details>
           <details class="portfolio-statistics tab-view" data-tab-panel="portfolio-view">
           <summary>Portfolio statistics · cash and concentration</summary>
           <p id="portfolio-stat-source" aria-live="polite">Unavailable until provider data loads</p>
@@ -107,6 +133,10 @@
         </section>
         <dialog class="portfolio-inspector presentation-dialog" id="portfolio-inspector" aria-labelledby="portfolio-selected-title" aria-describedby="portfolio-inspector-description"><div class="dialog-toolbar"><p id="portfolio-inspector-description">Read-only holding details · native values stay in their evidenced units</p><button class="icon-button" id="portfolio-inspector-close" type="button" aria-label="Close holding details" autofocus>Close</button></div>
           <section class="panel instrument-detail-panel"><div class="panel-header"><div><p class="eyebrow">Instrument inspector</p><h2 id="portfolio-selected-title">Select a live holding</h2></div><span id="portfolio-selected-scope" class="pill lock">Read only</span></div>
+          <div class="pi-inspector">
+            <button type="button" class="icon-button" id="intelligence-research-open">Research holding</button>
+            <button type="button" class="icon-button" id="intelligence-simulator-open">Simulate investment</button>
+          </div>
           <dl class="instrument-facts"><div><dt>Native current price</dt><dd id="portfolio-selected-price">Unavailable</dd></div><div><dt>Direction-aware net opening rate</dt><dd id="portfolio-selected-opening">Unavailable</dd></div><div><dt>Net quantity (provider)</dt><dd id="portfolio-selected-units">Unavailable</dd></div><div><dt>Net contracts</dt><dd id="portfolio-selected-contracts">Unavailable</dd></div><div><dt>Positions</dt><dd id="portfolio-selected-positions">Unavailable</dd></div><div><dt>Portfolio asset currency</dt><dd id="portfolio-selected-currency">Unavailable</dd></div><div><dt>Current exposure</dt><dd id="portfolio-selected-exposure">Unavailable</dd></div></dl>
           <p class="subtle inspector-note" id="portfolio-selected-opening-source">Opening-rate source unavailable</p><p class="subtle inspector-note">Net quantities and contracts follow provider direction and settlement. Prices use the portfolio route’s evidenced asset currency; chart listing currency is independently unverified.</p>
           <details class="field-reasons" open><summary>Why missing?</summary><ul id="portfolio-field-reasons"><li>Select an instrument to inspect each field.</li></ul></details>

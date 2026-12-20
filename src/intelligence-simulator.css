@@ -1,0 +1,45 @@
+/* Tables stay paired at narrow widths, with horizontal scrolling only inside the table. */
+.pi-simulator {
+  container-type: inline-size;
+  color: var(--text);
+  font-size: .875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.pi-simulator :is(h3,h4) { margin: .8rem 0 .4rem; font-size: 1rem; }
+.pi-simulator p { margin: .5rem 0; color: var(--muted); }
+.pi-simulator .pi-sim-warning:not(:empty) { color: var(--warn); border-left: 2px solid; padding: .5rem .75rem; background: var(--warn-bg); }
+.pi-sim-comparison, .pi-sim-stress { display: grid; align-items: start; grid-template-columns: minmax(0,1fr); gap: .8rem; }
+.pi-sim-comparison { margin-block: 1rem; }
+.pi-sim-stress > :is(h4,p) { grid-column: 1 / -1; margin-bottom: 0; }
+.pi-sim-scroll { min-width: 0; overflow: auto; border-radius: 8px; border: 1px solid var(--line); }
+.pi-simulator table { min-width: 0; width: 100%; table-layout: fixed; }
+.pi-simulator caption { padding: .6rem; font-weight: 600; background: var(--surface-strong); text-align: left; }
+.pi-simulator table :is(th,td) { padding: .45rem .55rem; text-transform: none; letter-spacing: normal; text-align: right; font-size: .85rem; white-space: normal; }
+.pi-simulator table th { font-weight: 500; color: var(--muted); }
+.pi-simulator table tr > :first-child { text-align: left; width: 35%; }
+.pi-simulator table [scope=col]:nth-child(2), .pi-sim-legend span:first-of-type { color: var(--accent); }
+.pi-simulator table [scope=col]:nth-child(3), .pi-sim-legend span:last-of-type { color: var(--good); }
+.pi-simulator details table { min-width: 800px; }
+.pi-simulator details table tr > :first-child { width: 8%; }
+.pi-simulator details table [scope=col]:nth-child(n+2):nth-child(-n+4) { color: var(--accent); }
+.pi-simulator details table [scope=col]:nth-child(n+5) { color: var(--good); }
+.pi-simulator tbody tr:hover { background: var(--surface-strong); }
+.pi-simulator :is(input,select) { width: 100%; min-width: 0; accent-color: var(--accent); }
+.pi-simulator :is(input[type=number],select) { min-height: 36px; color: var(--text); border: 1px solid var(--line); background: var(--bg); padding: .35rem; border-radius: 5px; text-align: right; }
+.pi-simulator input[readonly] { color: var(--muted); }
+.pi-simulator :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pi-simulator details { border-top: 1px solid var(--line); margin-top: 1rem; }
+.pi-simulator summary { padding: .75rem 0; font-weight: 600; cursor: pointer; }
+.pi-sim-actions, .pi-sim-legend { display: flex; gap: .5rem 1rem; flex-wrap: wrap; margin: .7rem 0; }
+.pi-sim-chart { max-width: 48rem; margin-inline: auto; }
+.pi-sim-chart svg { width: 100%; display: block; background: var(--surface); border-radius: 8px; }
+@container (min-width: 820px) {
+  .pi-sim-comparison { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pi-sim-stress { grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); }
+}
+@container (max-width: 420px) {
+  .pi-simulator table :is(th,td) { padding: .35rem .25rem; font-size: .8rem; }
+  .pi-simulator :is(input[type=number],select) { padding: .2rem; font-size: .8rem; }
+}
