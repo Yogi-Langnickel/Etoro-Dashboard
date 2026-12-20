@@ -2551,7 +2551,10 @@ document.getElementById("workspace-banner-action")?.addEventListener("click", (e
 for (const [id, closeId] of [["portfolio-inspector", "portfolio-inspector-close"], ["system-health", "system-health-close"]]) {
   document.getElementById(closeId)?.addEventListener("click", () => closePresentationDialog(id));
   document.getElementById(id)?.addEventListener("cancel", (event) => { event.preventDefault(); closePresentationDialog(id); });
-  document.getElementById(id)?.addEventListener("close", () => { if (presentationDialogReturns.has(id)) closePresentationDialog(id); });
+  document.getElementById(id)?.addEventListener("close", () => {
+    // The asynchronous close event may belong to a previous opening.
+    if (!document.getElementById(id)?.open && presentationDialogReturns.has(id)) closePresentationDialog(id);
+  });
 }
 document.getElementById("refresh-etoro")?.addEventListener("click", refreshEtoro);
 document.getElementById("portfolio-environment")?.addEventListener("change", (event) => {

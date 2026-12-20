@@ -172,6 +172,7 @@ test("server exposes only internal API routes and no execution routes", () => {
     "/api/fx/reference",
     "/api/research/crypto-history",
     "/api/research/annual-facts",
+    "/api/research/public-universe",
     "/api/etoro/status",
     "/api/etoro/profile-status",
     "/api/etoro/identity",
@@ -2292,10 +2293,10 @@ test("server-side modules are not served as static browser assets", async () => 
 });
 
 test("fixed public research routes reject account inputs and stay offline with Yogi OS offline adapters", async () => {
-  for (const route of ["/api/research/annual-facts", "/api/research/crypto-history"]) {
+  for (const route of ["/api/research/annual-facts", "/api/research/crypto-history", "/api/research/public-universe"]) {
     let reads = 0;
     const fetchPublic = async (...args) => { reads++; assert.equal(args.length, 0); return { synthetic: true }; };
-    const options = { fetchAnnualFacts: fetchPublic, fetchCryptoHistory: fetchPublic, loadConfig: () => assert.fail("account config") };
+    const options = { fetchPublicUniverse: fetchPublic, fetchAnnualFacts: fetchPublic, fetchCryptoHistory: fetchPublic, loadConfig: () => assert.fail("account config") };
     const handler = createRequestHandler(options);
     const offline = createRequestHandler({ ...options, loadConfig: loadOfflineEtoroConfig, fetchEndpoint: denyOfflineProviderFetch });
     assert.equal((await callHandler(offline, { url: route })).status, 503);
@@ -2306,5 +2307,14 @@ test("fixed public research routes reject account inputs and stay offline with Y
     assert.equal(reads, 0);
     assert.deepEqual((await callHandler(handler, { url: route })).json, { ok: true, data: { synthetic: true } });
     assert.equal(reads, 1);
+  }
+});
+
+test("annual research distinguishes admission from throttling without exposing upstream details", async () => {
+  for (const [status, code] of [[403, "FACTS_ACCESS_DENIED"], [429, "FACTS_RATE_LIMITED"], [503, "FACTS_UNAVAILABLE"]]) {
+    const handler = createRequestHandler({ fetchAnnualFacts: () => { throw Object.assign(new Error("private"), { status }); } });
+    const result = await callHandler(handler, { url: "/api/research/annual-facts" });
+    assert.equal(result.status, status);
+    assert.deepEqual(result.json, { ok: false, error: { code } });
   }
 });

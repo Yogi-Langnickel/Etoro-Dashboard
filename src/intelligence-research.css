@@ -43,8 +43,11 @@
 .research-pair { display: flex; flex-wrap: wrap; gap: .2rem .5rem; justify-content: space-between; margin-top: .3rem; }
 .research-pair span { color: #bac7d6; }
 .research-pair strong { font-size: .94rem; }
-.research-highlights progress { display: block; width: 100%; height: .5rem; accent-color: #639dec; }
-.research-highlights progress:first-of-type { accent-color: #96a2b6; }
+.research-highlights progress { display: block; width: 100%; height: .65rem; appearance: none; border: 0; border-radius: .25rem; overflow: hidden; background: var(--bg); --fill: #639dec; accent-color: var(--fill); }
+.research-highlights progress:not(:last-of-type) { --fill: #96a2b6; }
+.research-highlights progress::-webkit-progress-bar { background: var(--bg); }
+.research-highlights progress::-webkit-progress-value { background: var(--fill); }
+.research-highlights progress::-moz-progress-bar { background: var(--fill); }
 .research-table { container-type: inline-size; }
 .research-table caption { white-space: normal; overflow-wrap: normal; }
 .research-table thead th { text-transform: none; letter-spacing: normal; }

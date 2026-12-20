@@ -64,15 +64,23 @@
     return { ...summary(common), dropped: a.returns.length - common.length, rolling };
   }
 
+  const tokens = new Map([
+    ["BTC", "Bitcoin"], ["ETH", "Ethereum"], ["LTC", "Litecoin"], ["XRP", "XRP"], ["DOGE", "Dogecoin"], ["ADA", "Cardano"],
+    ["SOL", "Solana"], ["BCH", "Bitcoin Cash"], ["DOT", "Polkadot"], ["LINK", "Chainlink"], ["AVAX", "Avalanche"], ["XLM", "Stellar"]
+  ]);
+  const network = symbol => ["BTC", "ETH"].includes(symbol);
   function publicSeries(payload) {
-    check(exact(payload, ["ok", "data"]) && payload.ok === true && exact(payload.data, ["start", "end", "assets", "receivedAt"]));
+    check(exact(payload, ["ok", "data"]) && payload.ok === true &&
+      exact(payload.data, ["start", "end", "assets", "receivedAt", "limited", "failed"]));
+    check(typeof payload.data.limited === "boolean" && Number.isInteger(payload.data.failed) &&
+      payload.data.failed >= (payload.data.limited ? 1 : 0) && payload.data.failed < 3);
     const { start, end, assets, receivedAt } = payload.data;
     check(validDate(start) && validDate(end) && start < end && Date.parse(end) - Date.parse(start) <= 1830 * DAY);
     check(typeof receivedAt === "string" && numeric(Date.parse(receivedAt)) && new Date(receivedAt).toISOString() === receivedAt &&
-      end < receivedAt.slice(0, 10) && Date.parse(receivedAt) <= Date.now() + 60000 && exact(assets, ["BTC", "ETH"]));
+      end < receivedAt.slice(0, 10) && Date.parse(receivedAt) <= Date.now() + 60000 && exact(assets, [...tokens.keys()]));
     const dates = [];
     for (let d = Date.parse(start); d <= Date.parse(end); d += DAY) dates.push(iso(d));
-    return ["BTC", "ETH"].map(symbol => {
+    return [...tokens.keys()].map(symbol => {
       const records = new Map();
       check(Array.isArray(assets[symbol]) && assets[symbol].length <= dates.length);
       let previous = "";
@@ -81,6 +89,7 @@
           validDate(row.date) && row.date >= start && row.date <= end && row.date > previous &&
           [row.price, row.supply, row.cap].every(n => n === null || positive(n)) &&
           [row.active, row.transactions].every(n => n === null || (Number.isSafeInteger(n) && n >= 0)));
+        if (!network(symbol)) check([row.supply, row.cap, row.active, row.transactions].every(v => v === null));
         previous = row.date;
         records.set(row.date, row);
       }
@@ -126,7 +135,7 @@
     for (const s of data.series) {
       check(exact(s, ["symbol", "exchange", "currency", "csv", "sha256", "source", "source_as_of", "timestamp_meaning",
         "price_basis", "volume_basis", "raw_close_basis", "calendar_id"]) && id(s.symbol) && /^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(s.symbol) &&
-        !seen.has(s.symbol) && !["BTC", "ETH"].includes(s.symbol) && id(s.exchange) && /^[A-Z0-9]{4}$/.test(s.exchange) &&
+        !seen.has(s.symbol) && !tokens.has(s.symbol) && id(s.exchange) && /^[A-Z0-9]{4}$/.test(s.exchange) &&
         typeof s.currency === "string" && /^[A-Z]{3}$/.test(s.currency) && !["XXX", "GBX", "ZAC"].includes(s.currency) &&
         id(s.csv) && s.csv.endsWith(".csv") && !consumed.has(s.csv) && typeof s.sha256 === "string" && /^[a-f0-9]{64}$/.test(s.sha256) &&
         id(s.source) && s.timestamp_meaning === "exchange_session_date" && ["split_adjusted", "total_return_adjusted"].includes(s.price_basis) &&
@@ -159,15 +168,30 @@
     return out;
   }
 
-  let cryptoSeries = [], local = [], matches = new WeakMap(), generation = 0, active = null, notice = "";
+  let confirmedTokens = new WeakSet();
+  let cryptoSeries = [], retained = [], local = [], matches = new WeakMap(), generation = 0, active = null, notice = "";
   function reset() {
     generation++;
     active?.abort();
     active = null;
     cryptoSeries = [];
+    retained = [];
+    confirmedTokens = new WeakSet();
     local = [];
     matches = new WeakMap();
     notice = "";
+  }
+  // PriceUSD is a protocol reference price, distinct from a trading pair.
+  // Approval binds to one snapshot row and cannot override a conflicting listing.
+  function nativeToken(row) {
+    if (!tokens.has(row?.symbol) || row.fieldReasons?.symbol || row.assetClass !== "Crypto" || row.assetCurrency !== "USD" ||
+        !["CRYPTO", "CRYPTOCURRENCY", "CRYPTOCURRENCIES", "DIGITAL CURRENCY"].includes(row.exchangeName?.toUpperCase()) ||
+        !globalThis.PortfolioResearch?.listing) return false;
+    const listing = globalThis.PortfolioResearch.listing(row);
+    if (listing && (listing.conflict || listing.assetClass !== "Crypto")) return false;
+    const name = row.displayName?.toUpperCase();
+    return name === tokens.get(row.symbol).toUpperCase() || (row.symbol === "XRP" && name === "RIPPLE") ||
+      (row.symbol === "XLM" && name === "STELLAR LUMENS");
   }
   function linked(row) {
     if (!row || row.fieldReasons?.symbol) return null;
@@ -175,12 +199,16 @@
       if (compatible(row, matches.get(row))) return matches.get(row);
       matches.delete(row);
     }
+    if (!nativeToken(row)) {
+      confirmedTokens.delete(row);
+      return null;
+    }
     const research = globalThis.PortfolioResearch?.describe(row);
-    return research?.confirmed && research.assetClass === "Crypto"
+    return confirmedTokens.has(row) || (research?.confirmed && research.assetClass === "Crypto")
       ? cryptoSeries.find(s => s.symbol === row.symbol) : null;
   }
   function compatible(row, candidate) {
-    if (!candidate || row.fieldReasons?.symbol || row.symbol !== candidate.symbol) return false;
+    if (!candidate || tokens.has(candidate.symbol) || row.fieldReasons?.symbol || row.symbol !== candidate.symbol) return false;
     // Revalidate even a previously confirmed file after a research refresh.
     // The shared resolver includes publications, SEC frames and issuer conflicts.
     if (!globalThis.PortfolioResearch?.listing) return false;
@@ -195,7 +223,11 @@
   }
   function describe(row) {
     const s = linked(row);
-    return { momentum: s?.momentum ?? null, volatility: s?.volatility ?? null, drawdown: s?.drawdown ?? null, asOf: s?.asOf ?? null };
+    return { momentum: s?.momentum ?? null, volatility: s?.volatility ?? null, drawdown: s?.drawdown ?? null, asOf: s?.asOf ?? null,
+      confirmable: !s && nativeToken(row) && cryptoSeries.some(series => series.symbol === row.symbol),
+      provider: s?.source ? "Local assertion" : s?.records ? "Coin Metrics" : null,
+      first: s?.dates.find((_, i) => positive(s.prices[i])) ?? null, count: s?.count ?? 0,
+      gaps: s ? s.dates.length - s.observed : null };
   }
   const format = n => !numeric(n) ? "—" : n !== 0 && Math.abs(n) < 0.0001 ? String(n) : n.toLocaleString("en-AU", { maximumFractionDigits: 4 });
   const pct = n => numeric(n) ? format(n) + "%" : "—";
@@ -291,7 +323,7 @@
 
   function comparisons(root, list) {
     if (list.length < 2) { root.append(note("Two comparable series are required for correlations.")); return; }
-    root.append(node("h3", "Daily correlation"), note("Pearson r on identical adjacent log returns. Blue indicates positive and amber negative. A dash means incompatible inputs, fewer than 20 shared returns or effectively zero variance. Samples may differ."));
+    root.append(node("h3", "Daily correlation"), note("Pearson r on identical adjacent log returns. Blue indicates positive and amber negative. Brighter bands begin at absolute correlations of 0.40, 0.60 and 0.80. A dash means incompatible inputs, fewer than 20 shared returns or effectively zero variance. Samples may differ."));
     const chart = node("div"), pairs = [], matrix = list.map(s => [s.symbol]);
     const choose = (a, b, pair) => {
       chart.replaceChildren();
@@ -317,7 +349,9 @@
         if (result && result.rolling.length && first) { choose(a, b, result); first = false; }
         for (const [p, q] of [[i, j], [j, i]]) {
           const r = result?.r;
-          matrix[p][q + 1] = node("span", numeric(r) ? r.toFixed(3) : "—", !numeric(r) ? "" : r < 0 ? "pi-h-neg" : "pi-h-pos");
+          const band = Math.abs(r) >= .8 ? 3 : Math.abs(r) >= .6 ? 2 : Math.abs(r) >= .4 ? 1 : 0;
+          const color = !numeric(r) || r === 0 ? "" : (r < 0 ? "pi-h-neg" : "pi-h-pos") + " level-" + band;
+          matrix[p][q + 1] = node("span", numeric(r) ? r.toFixed(3) : "—", color);
         }
       }
     }
@@ -325,6 +359,79 @@
     root.append(note("Select a compatible pair to inspect the trailing 20 consecutive returns at each date."));
     table(root, "Correlation evidence", ["Pair", "r", "First", "Last", "Shared", "Dropped"], pairs);
     root.append(chart);
+  }
+
+  // Trailing calendar periods end at the last expected session. Never
+  // move an endpoint to conceal an absent price. Equities use the supplied
+  // expected session on or immediately before the calendar anniversary.
+  function trailing(s, months) {
+    const { dates, prices } = s;
+    const to = dates.at(-1);
+    let start = 0;
+    if (months) {
+      const date = new Date(to), day = date.getUTCDate();
+      date.setUTCMonth(date.getUTCMonth() - months, 1);
+      date.setUTCDate(Math.min(day, new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()));
+      const anchor = iso(date);
+      start = dates.findLastIndex(d => d <= anchor);
+    }
+    if (start < 0 || start >= dates.length - 1 || !prices.slice(start).every(positive)) return null;
+    const from = dates[start], days = (Date.parse(to) - Date.parse(from)) / DAY;
+    const rate = (prices.at(-1) / prices[start]) ** (365.2425 / days);
+    return { from, to, change: percentChange(prices.at(-1), prices[start]),
+      annual: days >= 365 && numeric(rate) && numeric(rate * 100) ? (rate - 1) * 100 : null };
+  }
+  function recovery(s) {
+    if (!numeric(s.maxDrawdown) || s.maxDrawdown >= 0 || !s.prices.every(positive)) return null;
+    const low = s.drawdowns.indexOf(s.maxDrawdown);
+    const peak = s.drawdowns.lastIndexOf(0, low);
+    const index = s.prices.findIndex((price, i) => i > low && price >= s.prices[peak]);
+    return { peak: s.dates[peak], trough: s.dates[low], recovered: s.dates[index] ?? null,
+      days: index < 0 ? null : (Date.parse(s.dates[index]) - Date.parse(s.dates[low])) / DAY };
+  }
+  function rollingChanges(s, span) {
+    let count = 0;
+    return s.prices.map((price, i) => {
+      count = positive(price) ? count + 1 : 0;
+      return count > span ? percentChange(price, s.prices[i - span]) : null;
+    });
+  }
+  function performance(root, s) {
+    const total = s.basis === "total_return_adjusted";
+    const heading = total ? "Total return" : "Price return";
+    const windows = [["1m", 1], ["3m", 3], ["6m", 6], ["1y", 12], ["3y", 36], ["5y", 60], ["10y", 120], ["Max", 0]];
+    const detail = node("details");
+    detail.append(node("summary", heading + " by period · " + s.currency),
+      note("End ÷ start − 1. Annualised over at least 365 days using 365.2425 days per year. Uses the expected session on or before each anniversary. Gaps and short histories show a dash. " +
+        (total ? "Local total-return adjustment as declared." : "Excludes distributions.")));
+    table(detail, heading + " by period", ["Window", "From", "To", heading, "Annualised"], windows.map(([label, months]) => {
+      const period = trailing(s, months);
+      return [label, period?.from, period?.to, pct(period?.change), pct(period?.annual)];
+    }));
+    const result = recovery(s);
+    if (result) detail.append(note("Worst drawdown · peak " + result.peak + " · trough " + result.trough +
+      (result.recovered ? " · recovered " + result.recovered + " (" + result.days + " calendar days from trough)." : " · no recovery by " + s.dates.at(-1) + ".")));
+    else detail.append(note("Recovery requires a decline and an uninterrupted series."));
+    root.append(detail);
+    const panel = node("div"), options = node("div", undefined, "pi-presets");
+    const show = span => {
+      const values = span ? rollingChanges(s, span) : s.prices;
+      const sample = values.filter(numeric);
+      panel.replaceChildren();
+      if (sample.length < 2) panel.append(note("Too few complete windows for a chart."));
+      else {
+        const min = Math.min(...sample), max = Math.max(...sample);
+        const padding = min === max ? Math.max(1, Math.abs(max) * .01) : 0;
+        graph(panel, values, s.dates, s.symbol + " · " + (span ? "rolling " + span + " intervals · " + heading : s.currency + " · " + s.basis),
+          min - padding, max + padding, span ? pct : format,
+          s.dates.map((date, i) => span && i >= span ? s.dates[i - span] + " to " + date : s.basis));
+      }
+      for (const [choice, button] of controls) button.setAttribute("aria-pressed", String(choice === span));
+    };
+    const controls = [0, 20, 60].map(span => [span, button(span ? "Rolling " + span : "Level", () => show(span))]);
+    options.append(...controls.map(([, control]) => control));
+    root.append(options, panel);
+    show(0);
   }
 
   function observations(root, s) {
@@ -337,12 +444,14 @@
       changes.at(-1).to = i;
     }
     if (changes.length) {
-      root.append(node("h4", "Price history by observed year · " + s.currency));
+      performance(root, s);
+      root.append(node("h4", "First to last observation within each year · " + s.currency),
+        note("These dates may cover partial years and exclude the move from the prior year’s final observation."));
       table(root, "Yearly price context", ["From", "To", "First", "Last", "Change"], changes.map(({ from, to }) =>
         [s.dates[from], s.dates[to], format(prices[from]), format(prices[to]), from < to ? pct(percentChange(prices[to], prices[from])) : "—"]));
       graph(root, s.drawdowns, s.dates, s.symbol + " drawdown from observed peak", -100, 0, pct, prices.map(v => s.currency + " " + format(v)));
     }
-    if (s.records) {
+    if (s.records && network(s.symbol)) {
       root.append(node("h4", "Network activity · " + s.symbol), note("Last available observation and value 30 UTC days earlier. Active addresses are not people. Supply and market capitalisation follow Coin Metrics conventions. No realised value, MVRV or holder classification is inferred."));
       table(root, "Network metrics", ["Metric", "Observed", "Latest", "30 days earlier", "Change"],
         [["Market cap USD", "cap"], ["Supply " + s.symbol, "supply"], ["Active addresses", "active"], ["Transactions", "transactions"]].map(([label, field]) => {
@@ -425,6 +534,64 @@
       " gaps · " + series.count + " adjacent returns · last price " + (series.asOf ?? "unavailable")));
   }
 
+  async function load(ctx, files) {
+    if (active) return;
+    const ticket = generation;
+    const request = new AbortController();
+    active = request;
+    if (!files && cryptoSeries.length) {
+      retained = cryptoSeries;
+      cryptoSeries = [];
+    }
+    notice = files ? "Validating local files…" : "Loading public history…";
+    ctx.refresh("history");
+    try {
+      if (files) {
+        const result = await localSeries(files);
+        if (ticket !== generation) return;
+        local = result;
+        matches = new WeakMap();
+        notice = "Local hashes match. Check listing and source declarations before linking.";
+      } else {
+        const response = await fetch("/api/research/crypto-history", { method: "GET", signal: request.signal, credentials: "omit", redirect: "error", cache: "no-store" });
+        if (ticket !== generation) return;
+        if (response.status === 429) { notice = "Rate limited. Retry later."; return; }
+        check(response.ok);
+        const payload = await response.json();
+        const result = publicSeries(payload);
+        if (ticket !== generation) return;
+        cryptoSeries = result.filter(series => series.observed);
+        check(cryptoSeries.length > 0);
+        retained = [];
+        notice = "Coin Metrics · " + cryptoSeries.length + "/" + tokens.size + " public series · fetched " +
+          payload.data.receivedAt.slice(0, 10) + (payload.data.failed ? " · partial." : ".") +
+          (payload.data.limited ? " Rate limited. Retry later." : "");
+      }
+    } catch {
+      if (ticket === generation) notice = files ? "Import rejected. Check file selection, hashes, dates and format. Prior series unchanged."
+        : "Public history unavailable.";
+    } finally {
+      if (ticket === generation) { active = null; ctx.refresh("history"); }
+    }
+  }
+
+  const historyNotice = () => notice + (retained.length ? " Prior prices retained for inspection only." : "");
+  function refreshControl(root, ctx) {
+    const box = node("div", undefined, "research-refresh");
+    const run = button("Load crypto history", () => load(ctx));
+    run.className = "icon-button";
+    const status = note("");
+    status.setAttribute("role", "status");
+    const update = () => {
+      run.setAttribute("aria-disabled", String(Boolean(active)));
+      status.textContent = historyNotice() || "Coin Metrics · five years · USD";
+    };
+    update();
+    box.append(run, status);
+    root.append(box);
+    return { run, update };
+  }
+
   function render(root, ctx) {
     const panel = node("section", undefined, "pi-history");
     root.replaceChildren(panel);
@@ -437,9 +604,12 @@
       const match = linked(row);
       const candidate = local.find(s => s.symbol === row.symbol);
       const confirmable = compatible(row, candidate);
-      if (previous && previous.match === match && previous.confirmable === confirmable) return;
+      const native = nativeToken(row);
+      const available = native && cryptoSeries.some(s => s.symbol === row.symbol);
+      if (previous && previous.match === match && previous.candidate === candidate &&
+          previous.confirmable === confirmable && previous.native === native && previous.available === available) return;
       if (previous) riskHistory.replaceChildren();
-      previous = { match, confirmable };
+      previous = { match, candidate, confirmable, native, available };
       if (match) {
         riskHistory.append(note((match.records ? "Coin Metrics · confirmed identity" : "Local assertion · " + match.source) +
           " · " + match.currency + " · " + match.basis + " · " + match.receivedAt));
@@ -455,8 +625,15 @@
             }));
         } else if (candidate) {
           riskHistory.append(note("Local series excluded. Check the issuer, class, venue and currency against Research."));
-        } else if (["BTC", "ETH"].includes(row.symbol) && row.assetClass === "Crypto") {
-          riskHistory.append(note("Confirm the token in Research and load the public comparison below."));
+        } else if (available) {
+          riskHistory.append(note("Confirm the underlying asset only. Reference prices exclude trading costs, leverage and distributions."),
+            button("Confirm native " + tokens.get(row.symbol) + " · " + row.symbol, () => {
+              if (nativeToken(row)) confirmedTokens.add(row);
+              recheck();
+            }));
+        } else if (row.assetClass === "Crypto") {
+          riskHistory.append(note(nativeToken(row) ? "Load public crypto history below. Confirm the native asset once prices are available." :
+            "No supported native asset with matching symbol, name, venue and USD denomination."));
         }
       }
     }
@@ -465,45 +642,13 @@
       panel.append(riskHistory);
       brokerHistory(panel, row);
     }
-    const status = note(notice);
+    const status = note(historyNotice());
     status.setAttribute("role", "status");
     const actions = node("div", undefined, "pi-presets");
-    async function load(files) {
-      if (active) return;
-      const ticket = generation;
-      const request = new AbortController();
-      active = request;
-      if (!files) cryptoSeries = [];
-      notice = files ? "Validating local files…" : "Loading public history…";
-      ctx.refresh();
-      try {
-        if (files) {
-          const result = await localSeries(files);
-          if (ticket !== generation) return;
-          local = result;
-          matches = new WeakMap();
-          notice = "Local hashes match. Check listing and source declarations before linking.";
-        } else {
-          const response = await fetch("/api/research/crypto-history", { method: "GET", signal: request.signal, credentials: "omit", redirect: "error", cache: "no-store" });
-          if (ticket !== generation) return;
-          if (response.status === 429) { notice = "Rate limited. Public series cleared. Retry later."; return; }
-          check(response.ok);
-          const result = publicSeries(await response.json());
-          if (ticket !== generation) return;
-          cryptoSeries = result;
-          notice = "Public comparison loaded. Dates and gaps are shown below.";
-        }
-      } catch {
-        if (ticket === generation) notice = files ? "Import rejected. Check file selection, hashes, dates and format. Prior series unchanged."
-          : "Public history unavailable. Public series cleared.";
-      } finally {
-        if (ticket === generation) { active = null; ctx.refresh(); }
-      }
-    }
-    const fetchButton = button("Load BTC + ETH history", () => load());
-    fetchButton.disabled = Boolean(active);
+    const fetchButton = button("Load crypto history", () => load(ctx));
+    fetchButton.setAttribute("aria-disabled", String(Boolean(active)));
     actions.append(fetchButton);
-    const provider = note("Optional fixed request for five years of completed UTC days. No account input is sent. Coin Metrics PriceUSD is the daily USD reference price at UTC day end, excluding distributions.");
+    const provider = note("Up to three fixed public requests cover five years of completed UTC days for 12 assets. Network metrics are limited to BTC and ETH. No account input is sent. Coin Metrics PriceUSD is the daily USD reference price at UTC day end, excluding distributions.");
     const sources = node("details");
     sources.append(node("summary", "Public sources and terms"),
       note("Inside Yogi OS, select and copy a URL to visit the publisher."),
@@ -514,19 +659,47 @@
     const pick = node("input");
     Object.assign(pick, { type: "file", multiple: true, accept: ".json,.csv", disabled: Boolean(active) });
     pick.setAttribute("aria-label", "Choose public history manifest and CSV files");
-    pick.addEventListener("change", () => { if (pick.files.length) void load(Array.from(pick.files)); });
+    pick.addEventListener("change", () => { if (pick.files.length) void load(ctx, Array.from(pick.files)); });
     details.append(node("summary", "Compare local public equity or ETF histories"),
       note("Choose a finance-risk-diagnostics v1 manifest and its CSV files together. Use public data you have rights to analyse. Session only. Import replaces the previous local set. No upload. SHA-256 checks file consistency only. Source, listing, adjustments, calendar completeness and finalisation remain user assertions."),
-      note("Use simple file names, UTC Z vintages, regular sessions, four-character market codes and major currencies. Supply every expected session including missing closes. Up to 12 symbols, 8,000 sessions and 8 MB total."),
+      note("Use simple file names, UTC Z vintages, regular sessions, four-character market codes and major currencies. Supply every expected session including missing closes. The 12 public crypto tickers are reserved. Up to 12 other symbols, 8,000 sessions and 8 MB total."),
       node("pre", '{"schema_version":1,"calendar":{"id":"…","timezone":"…","session":"regular","close_time":"HH:MM:SS","source":"…","source_as_of":"…","sessions":["YYYY-MM-DD","…"]},"series":[{"symbol":"…","exchange":"…","currency":"…","csv":"….csv","sha256":"…","source":"…","source_as_of":"…","timestamp_meaning":"exchange_session_date","price_basis":"split_adjusted","volume_basis":"unknown","raw_close_basis":"unknown","calendar_id":"…"}]}'),
       note("CSV header date,close,volume with optional raw_close. Blank for unavailable values. Split-adjusted excludes distributions. Use total_return_adjusted for reinvested distributions. Volume and raw_close are unused."), pick);
     const crypto = node("details");
     crypto.open = !row || row.assetClass === "Crypto";
-    crypto.append(node("summary", "Public BTC and ETH comparison"), provider, actions, sources);
-    panel.append(details, crypto, status);
+    crypto.append(node("summary", "Public crypto comparison · BTC, ETH and ten more"), provider, actions, sources);
+    const library = node("div");
+    panel.append(details, crypto, status, library);
+    showLibrary(library, row, ctx);
+    // A pending request may finish after a different holding's broker chart
+    // was opened. Only the affected public evidence is replaced.
+    return reason => {
+      recheck();
+      if (reason !== "history") return;
+      status.textContent = historyNotice();
+      fetchButton.setAttribute("aria-disabled", String(Boolean(active)));
+      pick.disabled = Boolean(active);
+      library.replaceChildren();
+      showLibrary(library, row, ctx);
+    };
+  }
+
+  function showLibrary(panel, row, ctx) {
     const list = [...cryptoSeries, ...local];
-    if (list.length || active) panel.append(button("Clear histories", () => { reset(); ctx.refresh(); }));
-    if (!list.length) return recheck;
+    if (retained.length) {
+      const prior = node("details");
+      prior.append(node("summary", "Stale public series · excluded from current diagnostics"));
+      table(prior, "Prior public reference prices", ["Asset", "Last observation", "PriceUSD", "Retrieved"],
+        retained.map(s => [s.symbol, s.asOf, format(s.records.get(s.asOf)?.price), s.receivedAt]));
+      panel.append(prior);
+    }
+    if (list.length || active || retained.length) panel.append(button("Clear histories", () => {
+      // Clearing invalidates pending broker reads too. Remount the holding's
+      // chart and status, while public-only views need just the library.
+      reset();
+      ctx.refresh(row ? "clear" : "history");
+    }));
+    if (!list.length) return;
     panel.append(node("h3", "Comparison series · independent of portfolio returns"), note("Momentum uses 20 consecutive price intervals. Daily volatility is the sample standard deviation of adjacent log returns, with at least 20 returns. Missing sessions break returns. Current and worst drawdowns compare observed prices to the running high. Gaps may conceal peaks and losses. Dashes mean unavailable."));
     const inspect = node("section", undefined, "pi-card");
     const select = s => {
@@ -544,8 +717,7 @@
     if (!row) select(list[0]);
     panel.append(inspect, note("Only identical market, currency, session calendar and adjustment basis qualify. Comparisons are descriptive. Low correlation does not guarantee diversification."));
     comparisons(panel, list);
-    return recheck;
   }
 
-  globalThis.PortfolioHistory = Object.freeze({ render, describe, reset, analyse, correlate, publicSeries, localSeries, compatible });
+  globalThis.PortfolioHistory = Object.freeze({ render, describe, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
 })();

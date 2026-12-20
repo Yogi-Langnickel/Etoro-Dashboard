@@ -11,6 +11,7 @@ const source = await readFile(new URL("../src/intelligence-history.js", import.m
 const sandbox = { crypto: webcrypto, TextDecoder };
 runInNewContext(source, sandbox);
 const { analyse, correlate, publicSeries, localSeries } = sandbox.PortfolioHistory;
+const wait = async () => {};
 const now = Date.parse("2026-02-01T12:00:00Z");
 const dates = Array.from({ length: 31 }, (_, i) => "2026-01-" + String(i + 1).padStart(2, "0"));
 const rows = dates.map((date, index) => ({ time: date + "T00:00:00.000000000Z", asset: "btc", PriceUSD: String(10 + index), AdrActCnt: "0" }));
@@ -19,18 +20,25 @@ const series = (prices, patch) => analyse({ prices, dates: dates.slice(0, prices
 
 test("fixed crypto universe coalesces, drops unrelated keys and preserves numeric fields without coercing malformed metrics", async () => {
   let calls = 0;
-  const get = createCryptoHistory({ now: () => now, fetchImpl: async (url, opts) => {
+  const get = createCryptoHistory({ wait, now: () => now, fetchImpl: async (url, opts) => {
     calls++;
-    assert.equal(url, "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc,eth&metrics=PriceUSD,CapMrktCurUSD,SplyCur,AdrActCnt,TxCnt&frequency=1d&page_size=10000&start_time=2021-02-01&end_time=2026-01-31");
+    const group = ["btc,eth", "ltc,xrp,doge,ada,sol", "bch,dot,link,avax,xlm"][calls - 1];
+    assert.equal(url, "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=" + group +
+      "&metrics=PriceUSD" + (calls === 1 ? ",CapMrktCurUSD,SplyCur,AdrActCnt,TxCnt" : "") +
+      "&frequency=1d&page_size=10000&start_time=2021-01-31&end_time=2026-01-31");
     assert.equal(opts.redirect, "error");
     assert.equal(opts.credentials, "omit");
     assert.equal(opts.headers, undefined);
+    if (calls > 1) return json(rows.map(row => ({ ...row, asset: group.split(",")[0] })));
     return json([{ ...rows[0], SplyCur: "NaN", CapMrktCurUSD: "1e3", TxCnt: 1, unexpected: "redacted" }, ...rows.slice(1)]);
   } });
   const [data, other] = await Promise.all([get(), get()]);
   assert.equal(data, other);
   assert.equal(data, await get());
-  assert.equal(calls, 1);
+  assert.equal(calls, 3);
+  assert.equal(data.assets.LTC[0].active, null);
+  assert.equal(data.assets.BCH[0].price, 10);
+  assert.equal(data.failed, 0);
   assert.deepEqual(data.assets.BTC[0], { date: "2026-01-01", price: 10, active: 0, supply: null, cap: null, transactions: null });
   const [btc, eth] = publicSeries({ ok: true, data });
   assert.equal(btc.count, 30);
@@ -53,13 +61,13 @@ test("invalid dates, duplicates, unknown identities, overflow, pagination and ti
     async () => Response.json({ data: rows, next_page_url: "other" }),
     async () => new Response(" ".repeat(2000001)), async () => new Promise(() => {})
   ]) {
-    await assert.rejects(createCryptoHistory({ now: () => now, fetchImpl, timeoutMs: 20 })(), { status: 503 });
+    await assert.rejects(createCryptoHistory({ wait, now: () => now, fetchImpl, timeoutMs: 20 })(), { status: 503 });
   }
 });
 
 test("public 429 honours provider retry clock", async () => {
   let calls = 0, time = now;
-  const get = createCryptoHistory({ now: () => time, fetchImpl: async () => {
+  const get = createCryptoHistory({ wait, now: () => time, fetchImpl: async () => {
     calls++;
     return new Response("untrusted", { status: 429, headers: { "Retry-After": "120" } });
   } });
@@ -141,6 +149,13 @@ test("local issuer input requires matching digest, explicit calendar, chronologi
   }
 });
 
+
+test("local equity files cannot shadow any public native token on a comparison axis", async () => {
+  const { files } = localFiles();
+  for (const symbol of ["BTC", "ETH", "LTC", "XRP", "DOGE", "ADA", "SOL", "BCH", "DOT", "LINK", "AVAX", "XLM"]) {
+    await assert.rejects(localSeries(files({ symbol })));
+  }
+});
 
 test("local listing confirmation rejects conflicting venue, denomination, class and unresolved identity", () => {
   const context = { PortfolioResearch: { listing: () => null } };
@@ -232,10 +247,10 @@ test("profile reset invalidates pending success and failure, failed retry remove
   let click, signal, refreshes = 0, finish;
   const context = {
     AbortController,
-    PortfolioResearch: { describe: () => ({ confirmed: true, assetClass: "Crypto" }) },
+    PortfolioResearch: { describe: () => ({ confirmed: true, assetClass: "Crypto" }), listing: () => null },
     document: { createElement: () => ({
       append() {}, setAttribute() {},
-      addEventListener(name, listener) { if (name === "click" && this.textContent === "Load BTC + ETH history") click = listener; }
+      addEventListener(name, listener) { if (name === "click" && this.textContent === "Load crypto history") click = listener; }
     }) },
     fetch(url, options) {
       assert.equal(url, "/api/research/crypto-history");
@@ -245,8 +260,8 @@ test("profile reset invalidates pending success and failure, failed retry remove
   };
   runInNewContext(source, context);
   const api = context.PortfolioHistory;
-  const row = { symbol: "BTC" };
-  const data = await createCryptoHistory({ now: () => now, fetchImpl: async () => json(rows) })();
+  const row = { symbol: "BTC", displayName: "Bitcoin", assetCurrency: "USD", assetClass: "Crypto", exchangeName: "Digital Currency" };
+  const data = await createCryptoHistory({ wait, now: () => now, fetchImpl: async () => json(rows) })();
   const response = () => Response.json({ ok: true, data });
   api.render({ replaceChildren() {} }, { row, refresh() { refreshes++; } });
   for (const old of [response(), new Response(null, { status: 429 })]) {
@@ -312,4 +327,64 @@ test("broker charts are deliberate, isolated from diagnostics and reject late re
   assert.equal(calls, 2);
   assert.equal(elements.some(el => /one observation/.test(el.textContent)), false);
   assert.equal(api.describe(row).asOf, null);
+});
+
+test("a mid-refresh throttle preserves validated groups, stops further reads and respects retry delay", async () => {
+  let time = now, calls = 0;
+  const get = createCryptoHistory({ wait, now: () => time, fetchImpl: async () => {
+    calls++;
+    if (calls === 1) return json(rows);
+    return new Response(null, { status: 429, headers: { "Retry-After": "180" } });
+  } });
+  const data = await get();
+  assert.equal(calls, 2);
+  assert.equal(data.failed, 2);
+  assert.equal(data.limited, true);
+  assert.equal(publicSeries({ ok: true, data })[0].count, 30);
+  time += 120000;
+  await assert.rejects(get(), { status: 429 });
+  assert.equal(calls, 2);
+  for (const patch of [{ limited: 1 }, { failed: -1 }, { failed: 0 }, { assets: { ...data.assets, OTHER: [] } }]) {
+    assert.throws(() => publicSeries({ ok: true, data: { ...data, ...patch } }));
+  }
+});
+
+test("native prices require validated matching asset, exact name and denomination even on confirmation", () => {
+  const state = { PortfolioResearch: { listing: () => null } };
+  runInNewContext(source, state);
+  const { nativeToken } = state.PortfolioHistory;
+  const row = { symbol: "LTC", displayName: "Litecoin", assetClass: "Crypto", exchangeName: "Digital Currency", assetCurrency: "USD" };
+  assert.equal(nativeToken(row), true);
+  for (const patch of [{ symbol: "ltc" }, { displayName: "Leveraged Litecoin" }, { assetClass: "ETF" },
+    { exchangeName: "NYSE" }, { assetCurrency: "GBP" }, { fieldReasons: { symbol: "missing" } }]) {
+    assert.equal(nativeToken({ ...row, ...patch }), false);
+  }
+  state.PortfolioResearch.listing = () => ({ assetClass: "Equity" });
+  assert.equal(nativeToken(row), false);
+});
+
+test("trailing returns use calendar anniversaries, require every expected session and cap annualisation to long windows", () => {
+  const { trailing, recovery, rollingChanges } = sandbox.PortfolioHistory;
+  const d = Array.from({ length: 367 }, (_, i) => new Date(Date.UTC(2023, 1, 28 + i)).toISOString().slice(0, 10));
+  const item = series(d.map((_, i) => i === 1 ? 50 : i === 366 ? 200 : 100), { dates: d });
+  assert.equal(trailing(item, 12).from, "2023-02-28");
+  assert.equal(trailing(item, 12).change, 100);
+  assert.ok(Math.abs(trailing(item, 12).annual - (2 ** (365.2425 / 366) - 1) * 100) < 1e-10);
+  assert.equal(trailing(item, 3).annual, null);
+  assert.equal(trailing(item, 36), null);
+  assert.equal(recovery(item).days, 1);
+  assert.equal(recovery(item).recovered, "2023-03-02");
+  assert.equal(recovery(series([100, 70, 95])).days, null);
+  const partial = series([100, 70, null, 95, 90, 190]);
+  assert.equal(recovery(partial), null);
+  assert.equal(trailing(partial, 0), null);
+  assert.deepEqual([...rollingChanges(partial, 2)], [null, null, null, null, null, 100]);
+});
+
+test("the five-year request includes the matching anniversary base even after leap day", async () => {
+  const get = createCryptoHistory({ wait, now: () => Date.parse("2024-03-01T12:00:00Z"), fetchImpl: async url => {
+    assert.match(url, /start_time=2019-02-28&end_time=2024-02-29/);
+    return new Response(null, { status: 429 });
+  } });
+  await assert.rejects(get(), { status: 429 });
 });

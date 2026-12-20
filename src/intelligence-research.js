@@ -4,19 +4,19 @@
   const { equities, releases, funds, bullion, tokens, checked } = globalThis.PortfolioSources;
   const records = [...equities, ...releases, ...funds, bullion, ...tokens];
   const companyKey = symbol => ["GOOG", "GOOGL"].includes(symbol) ? "Alphabet" : symbol;
-  function holdingKey(row) {
-    if (row.fieldReasons?.symbol || row.assetClass !== "Equity" || row.assetCurrency !== "USD" ||
-        !matchesExchange(row, { exchange: "Nasdaq" })) return null;
-    return funds.some(fund => row.symbol !== "Alphabet" && Object.hasOwn(fund.weights, row.symbol)) ? companyKey(row.symbol) : null;
-  }
+  // Only reviewed operating-company reports have a supported industry
+  // and revenue basis for these generic margins and cash-flow measures.
+  const comparable = rec => !rec.frame && !rec.local && rec.sector && rec.sector !== "Financials";
   const number = (n, digits = 2) => Number.isFinite(n) ? n.toLocaleString("en-AU", { maximumFractionDigits: digits }) : "—";
   const pct = (n) => Number.isFinite(n) ? number(n) + "%" : "—";
-  const ratio = (n, d) => Number.isFinite(n) && d > 0 && Number.isFinite(n / d) ? n / d : null;
+  const ratio = (n, d) => Number.isFinite(n) && Number.isFinite(d) && d > 0 && Number.isFinite(n / d) ? n / d : null;
   const change = (a, b) => ratio(a, b) === null ? null : (a / b - 1) * 100;
   const today = () => new Date().toISOString().slice(0, 10);
   let selections = new WeakMap();
   let filings = new Map(), request = null, refreshMessage = "", activeControl;
-  const annualAmounts = ["net", "operating", "revenue", "cashFlow", "assets", "liabilities"];
+  let retained = false, secondary = new Map(), secondaryRetained = false;
+  const annualAmounts = ["net", "operating", "revenue", "gross", "cashFlow", "capex", "dividends",
+    "buybacks", "assets", "liabilities", "currentAssets", "currentLiabilities", "cash", "equity"];
   function filingReport(report, year) {
     const duration = day(report.end) - day(report.start);
     if (!(duration >= 360 && duration <= 371 && Math.abs(day(report.end) - Date.parse(year + "-12-31") / 86400000) <= 183) ||
@@ -44,11 +44,18 @@
           typeof name !== "string" || !name.trim() || name.length > 140 || /[\p{Cc}\p{Cf}]/u.test(name) ||
           latest.end > data.receivedAt.slice(0, 10) ||
           (earlier !== null && day(latest.start) !== day(earlier.end) + 1)) throw new Error();
-      const current = filingReport(latest, data.year), prior = earlier ? filingReport(earlier, data.year - 1) : {};
+      const { older = [] } = item;
+      if (!Array.isArray(older) || older.length > 3 || (!earlier && older.length)) throw new Error();
       const filing = report => "https://www.sec.gov/Archives/edgar/data/" + cik + "/" +
         report.accession.replaceAll("-", "") + "/" + report.accession + "-index.html";
+      const reports = earlier ? [latest, earlier, ...older] : [latest];
+      const history = reports.map((r, i) => {
+        if (i && day(reports[i - 1].start) !== day(r.end) + 1) throw new Error();
+        return { start: r.start, end: r.end, amounts: filingReport(r, data.year - i), filing: filing(r) };
+      }).reverse();
+      const current = history.at(-1).amounts, prior = history.at(-2)?.amounts ?? {};
       index.set(symbol, {
-        symbol, name, exchange, cik, assetClass: "Equity", frame: true, current, prior,
+        symbol, name, exchange, cik, assetClass: "Equity", frame: true, current, prior, history,
         period: latest.end, previous: earlier?.end ?? null, asOf: latest.end, receivedAt: data.receivedAt,
         filing: filing(latest), priorFiling: earlier && filing(earlier),
         summary: name + " · annual SEC financial facts. Business model and valuation require separate evidence."
@@ -57,38 +64,82 @@
     return index;
   }
 
+  function secondaryRecords(data) {
+    const at = Date.parse(data?.receivedAt);
+    if (data?.source !== "JANalytics" || !Number.isFinite(at) || new Date(at).toISOString() !== data.receivedAt ||
+        at > Date.now() || !Array.isArray(data.rows) || !data.rows.length || data.rows.length > 12000) throw new Error();
+    const index = new Map(), names = new Map();
+    for (const { symbol, name, exchange, cik, facts, profileDate, omitRevenue, scaleFlags = [] } of data.rows) {
+      if (typeof symbol !== "string" || !/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) || index.has(symbol) ||
+          !["NYSE", "Nasdaq"].includes(exchange) || !Number.isSafeInteger(cik) || cik <= 0 || cik > 9999999999 ||
+          typeof name !== "string" || !name.trim() || name.length > 140 || /[\p{Cc}\p{Cf}]/u.test(name) ||
+          (names.has(cik) && names.get(cik) !== name) || !Number.isFinite(day(profileDate)) ||
+          profileDate > data.receivedAt.slice(0, 10) || typeof omitRevenue !== "boolean" || (omitRevenue && facts.revenue) ||
+          !Array.isArray(scaleFlags) || scaleFlags.length > annualAmounts.length ||
+          scaleFlags.some(key => !annualAmounts.includes(key) || Object.hasOwn(facts, key)) ||
+          (!facts.net && !facts.revenue)) throw new Error();
+      names.set(cik, name);
+      const values = {};
+      for (const [key, { value, end }] of Object.entries(facts)) {
+        if (!annualAmounts.includes(key) || !Number.isSafeInteger(value) || !Number.isFinite(day(end)) ||
+            end > data.receivedAt.slice(0, 10)) throw new Error();
+        values[key] = { value: value / 1e6, end };
+      }
+      for (const fact of Object.values(values)) {
+        if (fact.value !== 0 && Math.abs(fact.value) < 0.01 &&
+            Object.values(values).some(other => other.end === fact.end && Math.abs(other.value) >= 1000)) throw new Error();
+      }
+      const asOf = [values.net?.end, values.revenue?.end].filter(Boolean).sort().at(-1);
+      index.set(symbol, { name, symbol, cik, exchange, assetClass: "Equity", secondary: true, asOf,
+        facts: values, receivedAt: data.receivedAt, profileDate, omitRevenue, scaleFlags,
+        summary: name + " · partial financial facts from JANalytics. Each measure has its own reporting date." });
+    }
+    return index;
+  }
+
+  async function publicRead(route, normalize, signal) {
+    try {
+      const response = await fetch(route, { method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal });
+      if (!response.ok) return { status: response.status };
+      const payload = await response.json();
+      if (payload?.ok !== true) return {};
+      return { index: normalize(payload.data), data: payload.data };
+    } catch { return {}; }
+  }
+
   function refreshControl(root, refresh) {
     const box = element("div", null, "research-refresh");
-    const status = note(request ? "Loading SEC data…" : refreshMessage);
+    const status = note(request ? "Loading SEC frames and JANalytics…" : refreshMessage);
     status.setAttribute("role", "status");
     const run = button("Refresh US filings", async () => {
       if (request) return;
       const active = new AbortController();
       request = active;
       run.setAttribute("aria-disabled", "true");
-      status.textContent = "Loading SEC data…";
-      try {
-        const response = await fetch("/api/research/annual-facts", {
-          method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal: active.signal
-        });
-        if (!response.ok) throw new Error(response.status === 429 ? "limited" : "unavailable");
-        const payload = await response.json();
-        if (request !== active) return;
-        if (payload?.ok !== true) throw new Error();
-        const data = payload.data;
-        filings = annualRecords(data);
-        refreshMessage = "SEC " + data.year + " · " + filings.size.toLocaleString("en-AU") + " listings" +
-          (data.missing ? " · partial" : "") + " · fetched " + data.receivedAt.slice(0, 10);
-      } catch (error) {
-        if (request !== active) return;
-        refreshMessage = (error.message === "limited" ? "SEC access limited." : "SEC unavailable.") +
-          (filings.size ? " Earlier filings retained." : " Included reports remain available.") + " Retry later.";
-      }
+      status.textContent = "Loading SEC frames and JANalytics…";
+      const [sec, market] = await Promise.all([
+        publicRead("/api/research/annual-facts", annualRecords, active.signal),
+        publicRead("/api/research/public-universe", secondaryRecords, active.signal)
+      ]);
       if (request !== active) return;
+      if (sec.index) filings = sec.index;
+      if (market.index) secondary = market.index;
+      retained = !sec.index && filings.size > 0;
+      secondaryRetained = !market.index && secondary.size > 0;
+      const received = result => result.index.size.toLocaleString("en-AU") + " listings" +
+        (result.data.missing ? " · partial" : "") + " · fetched " + result.data.receivedAt.slice(0, 10);
+      const first = sec.index ? "SEC " + sec.data.year + " · " + received(sec) :
+        (sec.status === 429 ? "SEC access limited. Wait at least ten minutes." :
+          sec.status === 403 ? "SEC access denied. Check request identification." : "SEC unavailable. Retry later.") +
+        (retained ? " Earlier filings retained." : "");
+      const other = market.index ? "JANalytics · " + received(market) :
+        (market.status === 429 ? "JANalytics rate limited." : "JANalytics unavailable. Retry later.") +
+        (secondaryRetained ? " Earlier facts retained." : "");
+      refreshMessage = first + " • " + other;
       request = null;
       activeControl?.();
     });
-    run.title = "Fetch public SEC annual data across the US market. No holdings sent.";
+    run.title = "Request public SEC frames and the JANalytics US market file. No holdings sent.";
     run.setAttribute("aria-disabled", String(Boolean(request)));
     activeControl = () => {
       run.setAttribute("aria-disabled", "false");
@@ -101,6 +152,7 @@
     };
     box.append(run, status);
     root.append(box);
+    return run;
   }
 
   function metrics(data) {
@@ -108,27 +160,78 @@
     const margin = (profit) => ratio(profit, revenue) === null ? null : profit / revenue * 100;
     const free = Number.isFinite(cashFlow) && Number.isFinite(capex) && capex >= 0 ? cashFlow - capex : null;
     return {
-      ...data, operatingMargin: margin(operating), netMargin: margin(net), free,
+      ...data, grossMargin: margin(data.gross), operatingMargin: margin(operating), netMargin: margin(net),
+      free, freeMargin: margin(free), liabilitiesToAssets: ratio(data.liabilities, assets) === null ? null : data.liabilities / assets * 100,
+      netDebt: Number.isFinite(data.debt) && Number.isFinite(data.cash) ? data.debt - data.cash : null,
       currentRatio: ratio(currentAssets, currentLiabilities),
       assetReturn: ratio(net, assets) === null ? null : net / assets * 100,
       cover: ratio(free, dividends)
     };
   }
 
+  // Evidence dates are the publication/period dates, never retrieval clocks.
+  // Do not synthesize a longer run by stitching together different providers.
+  function coverage(row) {
+    const rec = resolve(row);
+    if (!rec) return { provider: null, years: 0, performanceYears: 0, metrics: [], manual: false, date: null, retained: false };
+    if (rec.secondary) return { provider: "JANalytics", years: 0, performanceYears: 0,
+      metrics: Object.keys(rec.facts).filter(key => rec.facts[key].end === rec.asOf), manual: false,
+      date: rec.asOf, retained: secondaryRetained, secondary: true };
+    const annual = rec.assetClass === "Equity";
+    const provider = rec.local ? "Local file" : rec.frame ? "SEC frames" : annual ? "Issuer" :
+      rec.assetClass === "Crypto" ? "Trust filing" : "Fund issuer";
+    const values = annual && comparable(rec) ? metrics(rec.current) : rec.current ?? {};
+    const keys = [...Object.keys(rec.current ?? {}), "free"].filter(key => Number.isFinite(values[key]));
+    return { provider, rawTags: Boolean(rec.frame || rec.local), manual: selections.has(row), date: rec.asOf, retained: Boolean(rec.frame && retained),
+      performanceYears: rec.performance ? rec.performance.rows.length - 1 : 0,
+      years: annual ? rec.history?.length ?? (rec.previous ? 2 : 1) : 0, metrics: keys };
+  }
+
+  // Require agreement on the substantive issuer name for a dynamic ticker.
+  // No fuzzy/prefix matches. Never strip class letters or ticker suffixes.
+  function issuer(name) {
+    return name.toUpperCase().replace(/\/[A-Z]{2}\/?$/, "").replace(/&/g, " AND ")
+      .replace(/[^A-Z0-9 ]/g, " ").trim().replace(/\s+/g, " ")
+      .replace(/ (?:CORP(?:ORATION)?|INC(?:ORPORATED)?|CO(?:MPANY)?|LTD|LIMITED|PLC)$/, "");
+  }
+  // The symbol, class, exchange, denomination and known CIK remain mandatory
+  // checks. A name can veto a match but never establish one on its own.
+  function includedName(row, record) {
+    if (!row.displayName) return true;
+    const label = row.displayName.toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+    const share = label.match(/ CLASS ([A-Z])$/);
+    const expected = record.symbol === "GOOG" ? "C" : record.symbol === "GOOGL" ? "A" :
+      record.name.match(/ · Class ([A-Z])$/)?.[1];
+    if (share && share[1] !== expected) return false;
+    const name = issuer(share ? label.slice(0, share.index) : row.displayName);
+    const base = issuer(record.name.replace(/ · Class [A-Z]$/, ""));
+    if (name && name === base) return true;
+    if (record.symbol === "TSLA" && record.cik === 1318605 && name === "TESLA MOTORS") return true;
+    // Alternate public names of these same products. Never accept a ticker
+    // alone, an arbitrary prefix, a different class or a leveraged wrapper.
+    const aliases = {
+      AMZN: ["AMAZON"], CRM: ["SALESFORCE COM"], JPM: ["JPMORGAN CHASE AND"],
+      ETH: ["ETHER", "ETHEREUM"], QQQ: ["INVESCO QQQ", "INVESCO QQQ TRUST"],
+      SPY: ["SPDR S AND P 500 ETF TRUST"]
+    };
+    return aliases[record.symbol]?.includes(name) === true;
+  }
   function unresolvedSymbol(row) {
     return !row?.symbol || Boolean(row.fieldReasons?.symbol);
   }
   function candidate(row) {
     if (unresolvedSymbol(row)) return null;
-    return records.find(item => item.symbol === row.symbol) ?? filings.get(row.symbol) ?? null;
+    return records.find(item => item.symbol === row.symbol) ?? filings.get(row.symbol) ?? secondary.get(row.symbol) ?? null;
   }
   // An exact symbol alone cannot choose between conflicting sources. Recheck
   // prior confirmations on every lookup because public data can arrive later.
   function listing(row) {
     if (unresolvedSymbol(row)) return { conflict: true };
     const known = candidate(row), annual = filings.get(row.symbol), selected = selections.get(row);
-    if (known && annual && (annual.cik !== known.cik || annual.exchange !== known.exchange ||
-        annual.assetClass !== known.assetClass)) return { conflict: true };
+    for (const source of [annual, secondary.get(row.symbol)]) {
+      if (known && source && (source.cik !== known.cik || source.exchange !== known.exchange ||
+          source.assetClass !== known.assetClass)) return { conflict: true };
+    }
     if ((known && !compatible(row, known)) || (selected && !compatible(row, selected)) ||
         (selected?.frame && (selected.cik !== annual?.cik || selected.exchange !== annual.exchange))) {
       return { conflict: true };
@@ -137,6 +240,11 @@
   }
   function compatible(row, record) {
     if (row.assetClass && row.assetClass !== record.assetClass) return false;
+    if (row.cik != null && record.cik !== row.cik) return false;
+    if (!record.secondary && !record.frame && !record.local && !includedName(row, record)) return false;
+    if (record.secondary && (!row.displayName || !issuer(record.name) || issuer(record.name) !== issuer(row.displayName) ||
+        row.assetCurrency !== "USD" || row.assetClass !== "Equity" || !matchesExchange(row, record))) return false;
+    if ((record.frame || record.local) && row.displayName && (!issuer(record.name) || issuer(record.name) !== issuer(row.displayName))) return false;
     // Fund tickers can coincide with native token symbols. Local confirmation
     // cannot override a conflicting or unrecognised populated venue.
     if (record.assetClass === "Crypto") {
@@ -192,23 +300,29 @@
         return output;
       }
       const match = candidate(row);
-      output.companyKey = holdingKey(row);
-      output.confirmed = Boolean(output.companyKey);
-      output.summary = match ? compatible(row, match) ? "Confirm identity in Research" : "Listing conflict" : output.confirmed ? "Issuer matched for fund overlap only" : "No matched publication";
+      output.summary = match ? "Confirm identity in Research" : "No matched publication";
       return output;
     }
     const upcoming = rec.event && rec.event.date >= today();
     if (upcoming) output.event = rec.event.date + " · " + rec.event.label;
+    if (rec.secondary) {
+      const income = rec.facts.net?.end === rec.asOf;
+      const value = income ? rec.facts.net.value : rec.facts.revenue.value;
+      output.summary = rec.summary;
+      output.metric = "Secondary " + (income ? "net income tag" : "revenue tag · scope unverified") + " USD m " + number(value, 6);
+      return output;
+    }
     if (rec.assetClass === "Equity") {
-      const growth = change(rec.current.revenue, rec.prior.revenue);
+      const growth = comparable(rec) ? change(rec.current.revenue, rec.prior.revenue) : null;
       output.metric = Number.isFinite(growth) ? "FY revenue " + pct(growth) + " YoY" :
-        Number.isFinite(rec.current.net) ? "FY net income USD m " + number(rec.current.net) : "FY revenue USD m " + number(rec.current.revenue);
+        Number.isFinite(rec.current.net) ? (rec.frame || rec.local ? "Net income tag USD m " : "FY net income USD m ") + number(rec.current.net) :
+          (rec.frame || rec.local ? "Revenue tag · scope unverified · USD m " : "FY revenue USD m ") + number(rec.current.revenue);
       if (rec.valuation) {
         const [date, price, eps] = rec.valuation[1];
         output.metric += " · FY" + date.slice(0, 4) + " P/E " + number(ratio(price, eps)) + "×";
       }
       output.summary = rec.summary;
-      output.companyKey = rec.local ? holdingKey(row) : companyKey(rec.symbol);
+      output.companyKey = rec.local || rec.frame ? null : companyKey(rec.symbol);
     } else if (rec.bullion) {
       output.metric = "Gross expense ratio " + rec.fee + "%";
       output.summary = rec.summary;
@@ -228,12 +342,13 @@
   // accessions, tags, units or duration bases to manufacture a comparison.
   const fields = {
     revenue: ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"],
-    net: ["NetIncomeLoss"], operating: ["OperatingIncomeLoss"], cashFlow: ["NetCashProvidedByUsedInOperatingActivities"],
+    gross: ["GrossProfit"], net: ["NetIncomeLoss"], operating: ["OperatingIncomeLoss"], cashFlow: ["NetCashProvidedByUsedInOperatingActivities"],
     capex: ["PaymentsToAcquirePropertyPlantAndEquipment"], dividends: ["PaymentsOfDividends"],
     buybacks: ["PaymentsForRepurchaseOfCommonStock"], assets: ["Assets"], currentAssets: ["AssetsCurrent"],
-    currentLiabilities: ["LiabilitiesCurrent"]
+    currentLiabilities: ["LiabilitiesCurrent"], liabilities: ["Liabilities"],
+    cash: ["CashAndCashEquivalentsAtCarryingValue"], equity: ["StockholdersEquity"]
   };
-  const instant = new Set(["assets", "currentAssets", "currentLiabilities"]);
+  const instant = new Set(["assets", "currentAssets", "currentLiabilities", "liabilities", "cash", "equity"]);
   function day(value) {
     if (typeof value !== "string" || !/^20\d\d-\d\d-\d\d$/.test(value) || value > today()) return NaN;
     const ms = Date.parse(value);
@@ -289,6 +404,7 @@
     const accession = latest.accn;
     return {
       local: true, name: source.entityName, cik, assetClass: "Equity", current, prior, period,
+      revenueTag: Number.isFinite(current.revenue) ? filing.find(item => item.end === period && item.key === "revenue").concept : null,
       previous: Object.keys(prior).length ? previous : null, signed: latest.filed, asOf: latest.filed,
       summary: "Local " + latest.form + " · " + source.entityName + " · user-confirmed issuer, file authenticity unverified",
       filing: "https://www.sec.gov/Archives/edgar/data/" + cik + "/" + accession.replaceAll("-", "") + "/" + accession + "-index.html"
@@ -346,19 +462,29 @@
     parent.append(wrap);
   }
   // Compare within a metric only. Losses use signed text, never positive bars.
+  function compound(values) {
+    if (values.length < 2 || !values.every(v => Number.isFinite(v) && v > 0)) return null;
+    const growth = 100 * ((values.at(-1) / values[0]) ** (1 / (values.length - 1)) - 1);
+    return Number.isFinite(growth) ? growth : null;
+  }
   function performance(root, rec, before, now) {
     const grid = element("div", null, "research-grid research-highlights");
+    const periods = rec.history ?? [
+      { end: rec.previous, amounts: before }, { end: rec.period, amounts: now }
+    ].filter(item => item.end);
     for (const [key, label] of [["revenue", "Revenue"], ["net", "Net income"], ["cashFlow", "Operating cash flow"]]) {
       if (!Number.isFinite(now[key])) continue;
       const card = element("section");
       card.append(element("h4", label + " · USD m"));
-      const maximum = Math.max(now[key], before[key] ?? 0);
-      for (const [period, value] of [[rec.previous, before[key]], [rec.period, now[key]]]) {
-        if (!period || !Number.isFinite(value)) continue;
+      const values = periods.map(item => item.amounts[key]);
+      const maximum = Math.max(...values.filter(Number.isFinite));
+      const showBars = maximum > 0 && !values.some(value => value < 0);
+      for (const [i, { end }] of periods.entries()) {
+        const value = values[i];
         const pair = element("div", null, "research-pair");
-        pair.append(element("span", period), element("strong", number(value, 6)));
+        pair.append(element("span", end), element("strong", number(value, 6)));
         card.append(pair);
-        if (maximum > 0 && before[key] >= 0 && now[key] >= 0) {
+        if (showBars && Number.isFinite(value)) {
           const bar = element("progress");
           bar.max = maximum;
           bar.value = value;
@@ -366,39 +492,74 @@
           card.append(bar);
         }
       }
+      if (values.length > 2) card.append(note((values.length - 1) + " fiscal intervals · CAGR " + pct(compound(values))));
       grid.append(card);
     }
     root.append(grid);
   }
 
+  function stockPerformance(root, rec) {
+    if (!rec.performance) return;
+    const { rows, benchmark } = rec.performance;
+    const growth = rows.map(row => row[1]), index = rows.map(row => row[2]);
+    const total = values => pct(change(values.at(-1), values[0]));
+    const panel = element("details");
+    panel.append(element("summary", (rows.length - 1) + " years · issuer total return " + total(growth) + " · " + benchmark + " " + total(index)));
+    table(panel, "Issuer performance graph · USD 100 invested with dividends reinvested · 10-K",
+      ["Period", rec.name, benchmark], rows.map(([date, stock, reference]) => [date, number(stock), number(reference)]));
+    panel.append(note("Compound growth per annual interval • stock " + pct(compound(growth)) + " • " + benchmark + " " + pct(compound(index)) +
+      ". Based on the published index values, including rounding. Endpoints cannot establish daily risk, drawdowns between observations or account performance."));
+    root.append(panel);
+  }
+
   function equityDetails(root, rec) {
-    const now = metrics(rec.current), before = metrics(rec.prior);
-    performance(root, rec, before, now);
+    const derived = comparable(rec);
+    const valuesFor = data => derived ? metrics(data) : data;
+    const now = valuesFor(rec.current), before = valuesFor(rec.prior);
+    if (derived) performance(root, rec, before, now);
+    stockPerformance(root, rec);
     if (rec.result) root.append(element("p", rec.result));
     if (rec.guidance) root.append(note(rec.guidance));
     if (rec.event) root.append(note(rec.event.date + " · " + rec.event.label + (rec.event.date < today() ? " · Scheduled date passed. " : " · Scheduled. ") + rec.event.detail));
     const rows = [
-      ["Revenue", "revenue"], ["Operating profit", "operating"], ["Operating margin", "operatingMargin", "%"],
+      [rec.frame || rec.local ? "Reported revenue tag" : "Revenue", "revenue"], ["Gross profit", "gross"], ["Gross margin", "grossMargin", "%"], ["Operating profit", "operating"], ["Operating margin", "operatingMargin", "%"],
       ["Net income", "net"], ["Net margin", "netMargin", "%"], ["Diluted EPS · USD", "eps"],
       ["Operating cash flow", "cashFlow"], ["Capital spending", "capex"], ["Free cash flow proxy", "free"],
+      ["Free cash flow margin", "freeMargin", "%"], ["Cash and equivalents", "cash"],
+      ["Shareholders’ equity", "equity"], ["Liabilities / assets", "liabilitiesToAssets", "%"], ["Net debt", "netDebt"],
       ["Assets", "assets"], ["Total liabilities", "liabilities"], ["Net income / closing assets", "assetReturn", "%"], ["Current assets", "currentAssets"],
       ["Current liabilities", "currentLiabilities"], ["Current ratio", "currentRatio", "×"], ["Borrowings", "debt"],
       ["Diluted shares · m", "shares"], ["Share repurchases", "buybacks"], ["Cash dividends", "dividends"], ["Free cash flow / dividends", "cover", "×"]
     ];
-    const annualLabel = rec.frame ? "SEC annual frames" : rec.issuerRelease ? "Annual results" : "Annual 10-K";
+    const annualLabel = rec.frame ? "SEC frames · raw XBRL tags" : rec.local ? "Local 10-K · raw XBRL tags" :
+      rec.issuerRelease ? "Annual results" : "Annual 10-K";
+    if (rec.frame || rec.local) {
+      root.append(note("Revenue tags may cover only part of company revenue. Industry, revenue scope and revision comparability are unverified. Growth, margins and cash-flow proxies are withheld."));
+    }
+    const periods = rec.history?.map(item => ({ end: item.end, values: valuesFor(item.amounts) })) ??
+      [{ end: rec.previous ?? "Prior unavailable", values: before }, { end: rec.period, values: now }];
     table(root, annualLabel + " · US GAAP inputs · USD millions unless shown",
-      ["Measure", rec.previous ?? "Prior unavailable", rec.period, "Change"],
-      rows.filter(([, key]) => Number.isFinite(now[key]) || Number.isFinite(before[key])).map(([name, key, unit]) => {
+      ["Measure", ...periods.map(period => period.end), ...(derived ? ["Latest YoY"] : [])],
+      rows.filter(([, key]) => periods.some(period => Number.isFinite(period.values[key]))).map(([name, key, unit]) => {
         const display = value => Number.isFinite(value) ? number(value, unit ? 2 : 6) + (unit ?? "") : "—";
+        if (!derived) return [name, ...periods.map(period => display(period.values[key]))];
         const delta = unit === "%" && Number.isFinite(now[key]) && Number.isFinite(before[key]) ?
           number(now[key] - before[key]) + " pp" : pct(change(now[key], before[key]));
-        return [name, display(before[key]), display(now[key]), delta];
+        return [name, ...periods.map(period => display(period.values[key])), delta];
       }));
+    if (!derived) {
+      if (rec.sector === "Financials") root.append(note("Financial services • reported figures only. Sector-specific ratios require separately verified inputs."));
+      return;
+    }
     const formulas = element("details");
     formulas.append(element("summary", "Metric definitions and gaps"));
     root.append(formulas);
     formulas.append(note("Missing fields are omitted. Bars compare years within each measure. Change = current / positive prior − 1. Margin and return changes use percentage points (pp). Margins divide profit by revenue. Current ratio divides current assets by current liabilities. Dashes mean missing, conflicting or undefined."));
+    formulas.append(note("CAGR = (last / first) raised to 1 / annual intervals, less 1. Annual intervals follow fiscal years and may differ in length. Growth requires positive comparable inputs throughout. Assets and equity are closing balances. Net debt is reported borrowings less cash and equivalents."));
     formulas.append(note("Free cash flow proxy = operating cash flow less property and equipment purchases. Borrowings sum current and long-term debt plus reported commercial paper. Outflows shown as magnitudes. Diluted shares are annual weighted averages. Historical dividend coverage does not establish sustainability."));
+    if (rec.history?.some(item => item.filing !== rec.filing) && !rec.frame) {
+      root.append(note("Earlier annual columns use older filings. Overlapping headline totals were checked. Later revisions may exist. Earlier share counts and per-share figures are omitted across filing vintages."));
+    }
     if (rec.symbol === "NVDA") root.append(note("NVIDIA’s investment outflow includes intangible purchases. Its proxy differs from a pure equipment basis."));
     if (rec.symbol === "AAPL") root.append(note("Apple’s dividend outflow includes dividend equivalents."));
     if (rec.valuation) {
@@ -472,15 +633,21 @@
 
     if (rec.assetClass === "Equity") {
       if (rec.frame) {
-        link(panel, "SEC filing · year to " + rec.period, rec.filing);
-        if (rec.priorFiling) link(panel, "SEC filing · year to " + rec.previous, rec.priorFiling);
+        for (const item of rec.history) link(panel, "SEC filing · " + item.start + " to " + item.end, item.filing);
         link(panel, "SEC XBRL frames methodology", "https://www.sec.gov/search-filings/edgar-application-programming-interfaces");
         link(panel, "SEC ticker, CIK and exchange directory", "https://www.sec.gov/files/company_tickers_exchange.json");
-        panel.append(note("SEC data received " + rec.receivedAt + ". Revenue uses RevenueFromContractWithCustomerExcludingAssessedTax only. Annual facts use NetIncomeLoss, OperatingIncomeLoss and NetCashProvidedByUsedInOperatingActivities. Assets and Liabilities require an identical end date. Each period uses one filing. Revision history and publication time unavailable."));
+        panel.append(note("SEC data received " + rec.receivedAt + ". Revenue uses RevenueFromContractWithCustomerExcludingAssessedTax only. Core flows use NetIncomeLoss, GrossProfit, OperatingIncomeLoss, NetCashProvidedByUsedInOperatingActivities and PaymentsToAcquirePropertyPlantAndEquipment. The latest two frames also request PaymentsOfDividends, PaymentsForRepurchaseOfCommonStock and Q4 Assets, Liabilities, AssetsCurrent, LiabilitiesCurrent, CashAndCashEquivalentsAtCarryingValue and StockholdersEquity. Instant facts must match the fiscal end. Each period uses one filing. Revision history and publication time unavailable."));
       } else {
         link(panel, rec.local ? "SEC accession · file reports " + rec.signed :
           rec.filed ? "SEC 10-K · filed " + rec.filed : "SEC 10-K · signed " + rec.signed, rec.filing);
       }
+      if (rec.local && rec.revenueTag) panel.append(note("US GAAP revenue tag · " + rec.revenueTag + " · scope unverified"));
+      if (!rec.frame) {
+        for (const item of rec.history ?? []) if (item.filing !== rec.filing) link(panel, "Annual facts · " + item.start + " to " + item.end + (item.signed ? " · 10-K signed " + item.signed : ""), item.filing);
+      }
+      if (rec.symbol === "TSLA" && rec.cik === 1318605) link(panel,
+        "Tesla Motors became Tesla · 1 Feb 2017", "https://www.sec.gov/Archives/edgar/data/1318605/000156459017000802/tsla-8k_20170201.htm");
+      if (rec.performance) link(panel, "Shareholder return graph · 10-K", rec.performance.filing ?? rec.filing);
       if (rec.sic) {
         const stem = rec.filing.split("/").at(-2);
         const index = stem.slice(0, 10) + "-" + stem.slice(10, 12) + "-" + stem.slice(12);
@@ -563,7 +730,48 @@
     root.append(panel);
   }
 
+  function secondaryDetails(article, rec, primary) {
+    const flowNames = { revenue: "Revenue tag", net: "Net income", gross: "Gross profit",
+      operating: "Operating income", cashFlow: "Operating cash flow", capex: "Capital spending",
+      dividends: "Common dividends", buybacks: "Share repurchases" };
+    const stockNames = { assets: "Assets", liabilities: "Liabilities", equity: "Equity",
+      cash: "Cash and equivalents", currentAssets: "Current assets", currentLiabilities: "Current liabilities" };
+    article.append(note("JANalytics · secondary SEC data · " + rec.name + " · CIK " + rec.cik +
+      " · profile " + rec.profileDate + " · retrieved " + rec.receivedAt.slice(0, 10) +
+      (secondaryRetained ? " · retained after refresh failure" : "")));
+    article.append(note("These are separate observations. Filing references, publication dates, revisions and exact annual durations are unverified. No ratios or growth are calculated."));
+    if (rec.facts.revenue) article.append(note("The selected revenue tag may cover only part of company revenue."));
+    const label = key => flowNames[key] ?? stockNames[key];
+    if (rec.scaleFlags.length) article.append(note("Scale check • withheld " + rec.scaleFlags.map(label).join(", ") +
+      ". A non-zero amount under USD 10,000 alongside USD 1bn or more at the same date requires verification."));
+    const conflicts = new Set();
+    if (primary) {
+      const periods = primary.history ?? [{ end: primary.period, amounts: primary.current }, { end: primary.previous, amounts: primary.prior }];
+      for (const [key, fact] of Object.entries(rec.facts)) {
+        const source = periods.find(item => item.end === fact.end)?.amounts[key];
+        if (Number.isFinite(source) && Math.abs(source - fact.value) > 1) conflicts.add(key);
+      }
+    }
+    if (conflicts.size) article.append(note("Withheld due to differences over USD 1m from the same-period primary report • " +
+      [...conflicts].map(label).join(", ")));
+    for (const [title, labels] of [["Annual frame", flowNames], ["Balance sheet", stockNames]]) {
+      const entries = Object.entries(labels).filter(([key]) => rec.facts[key] && !conflicts.has(key));
+      if (entries.length) table(article, title + " · USD millions", ["Measure", "Period end", "Amount"],
+        entries.map(([key, label]) => [label, rec.facts[key].end, number(rec.facts[key].value, 6)]));
+    }
+    const details = element("details");
+    details.append(element("summary", "Data limitations and sources"),
+      note(rec.omitRevenue ? "Revenue omitted for financial or unknown industry codes. Customer revenue may exclude interest or premiums." :
+        "The publisher selects a customer revenue or sales tag by priority. It may cover only part of revenue."),
+      note("USD XBRL tags can differ by issuer. Income may use profit or loss, cash flow may cover continuing operations and equity may include non-controlling interests. Missing fields are omitted. Verify each figure in the issuer filing before use."));
+    link(details, "JANalytics dataset and update notes", "https://github.com/JANalytics/us-stock-universe");
+    link(details, "USD tag selection", "https://github.com/JANalytics/us-stock-universe/blob/main/enrich_fundamentals.py");
+    link(details, "EDGAR issuer filings", "https://www.sec.gov/edgar/browse/?CIK=" + rec.cik);
+    article.append(details);
+  }
+
   function publication(article, rec, info) {
+    if (rec.secondary) return secondaryDetails(article, rec);
     if (rec.assetClass === "Equity") equityDetails(article, rec);
     if (rec.assetClass === "ETF") fundDetails(article, rec);
     if (rec.assetClass === "Crypto") tokenDetails(article, rec);
@@ -590,12 +798,27 @@
       if (!rec) return;
       const info = observation(rec);
       content.append(element("h3", rec.name + " · " + rec.symbol),
-        note((rec.exchange ?? "Native network token") + " · " + rec.assetClass + " · historical evidence " + rec.asOf + " · checked " + checked + " · no automatic updates"),
+        note((rec.exchange ?? "Native network token") + " · " + rec.assetClass + " · historical evidence " + rec.asOf + " · checked " + (rec.checked ?? checked) + " · no automatic updates"),
         element("p", info.summary, "research-summary"));
       publication(content, rec, info);
     });
     panel.append(label, content);
     root.append(panel);
+  }
+
+  function supplementalConflict(row, primary, frame) {
+    if (!compatible(row, frame) || !matchesExchange(row, frame) ||
+        !includedName({ displayName: frame.name }, primary)) return true;
+    const periods = primary.history ?? [
+      { end: primary.period, amounts: primary.current }, { end: primary.previous, amounts: primary.prior }
+    ];
+    // Keep the primary report intact. A different amount could represent
+    // a revision or a different tag. Do not silently combine vintages.
+    return frame.history.some(({ end, amounts }) => {
+      const known = periods.find(item => item.end === end)?.amounts;
+      return known && Object.entries(amounts).some(([key, value]) =>
+        Number.isFinite(known[key]) && known[key] !== value);
+    });
   }
 
   function render(root, ctx) {
@@ -605,7 +828,8 @@
     root.append(article);
     const heading = element("div", null, "pi-strip");
     heading.append(element("h3", unresolvedSymbol(row) ? row.displayName || "Unresolved holding" : row.symbol + " · " + row.displayName));
-    if (row.assetClass === "Equity" && row.assetCurrency === "USD" && ["NYSE", "Nasdaq", "XNAS", "XNYS"].includes(row.exchangeName)) {
+    if (row.assetClass === "Equity" && row.assetCurrency === "USD" &&
+        ["NYSE", "Nasdaq"].some(exchange => matchesExchange(row, { exchange }))) {
       refreshControl(heading, ctx.refresh);
     }
     article.append(heading);
@@ -614,10 +838,6 @@
       article.append(element("p", info.summary));
       if (unresolvedSymbol(row)) {
         article.append(note("A verified symbol is required to link research. You can still browse the independent library."));
-      } else if (info.companyKey) {
-        article.append(note("Confirmed for overlap by symbol, equity type, Nasdaq and USD. No linked annual analysis."));
-        if (row.symbol === "AVGO") link(article, "Broadcom common stock · SEC 10-Q to 2 Aug 2026", "https://www.sec.gov/Archives/edgar/data/1730168/000173016826000080/avgo-20260802.htm");
-        else link(article, "Invesco listed companies · 30 Sep 2026", funds.find(item => item.symbol === "QQQ").url);
       } else if (match && !listing(row)?.conflict && compatible(row, match)) {
         article.append(note("A symbol alone cannot verify this match. Confirm the underlying identity independently for this snapshot. This does not verify account settlement or ownership."));
         const identity = match.name + " · " + (match.exchange ? match.exchange + " · USD " + (match.assetClass === "Equity" ? "common stock" : "ETF") : "native token");
@@ -637,10 +857,11 @@
         article.append(note("Business or protocol facts, historical valuation, underlying exposures, catalysts and thesis unavailable without a compatible source. Provider values and any separately verified history remain available."));
       }
     } else {
-      const label = rec.local ? "User file · authenticity unverified" : rec.frame ?
+      const label = rec.secondary ? "JANalytics · partial research" : rec.local ? "User file · authenticity unverified" : rec.frame ?
         "SEC · annual period end " + rec.period + " · retrieved " + rec.receivedAt.slice(0, 10) + " · filing date unverified" :
-        "Included publication · evidence " + info.asOf + " · checked " + checked;
+        "Included publication · evidence " + info.asOf + " · checked " + (rec.checked ?? checked);
       article.append(note(label + " · " + (selections.has(row) ? "user-confirmed identity" : "matched symbol, class, venue and USD")));
+      if (rec.frame && retained) article.append(note("Earlier SEC data retained after refresh failure. Check the retrieval date."));
       if (rec.frame) article.append(note("Partial financials. Frames use the closest reporting periods and may include later revisions. Check accessions for comparability."));
       article.append(element("p", info.summary, "research-summary"));
       publication(article, rec, info);
@@ -651,8 +872,18 @@
       root.focus();
     }));
     if (row.assetClass === "Equity" && row.assetCurrency === "USD") {
+      const market = secondary.get(row.symbol);
+      if (rec && !rec.secondary && !rec.local && market?.cik === rec.cik && compatible(row, market)) {
+        const extra = element("details");
+        extra.append(element("summary", "Separate JANalytics facts · check individual periods"),
+          note("Source vintages and revenue definitions may differ from the issuer report above. These figures do not replace it."));
+        secondaryDetails(extra, market, rec);
+        article.append(extra);
+      }
       const supplemental = filings.get(row.symbol);
-      if (rec && !rec.frame && !rec.local && supplemental?.cik === rec.cik && matchesExchange(row, supplemental)) {
+      if (rec && !rec.frame && !rec.local && supplemental?.cik === rec.cik && supplementalConflict(row, rec, supplemental)) {
+        article.append(note("Additional SEC frames withheld. Issuer, share class or same-period amounts could not be reconciled with the included report."));
+      } else if (rec && !rec.frame && !rec.local && supplemental?.cik === rec.cik) {
         const extra = element("details");
         extra.append(element("summary", "Separate SEC annual facts · year to " + supplemental.period),
           note("SEC XBRL frames, fetched " + supplemental.receivedAt.slice(0, 10) + ". Filing dates unverified. Periods and revisions can differ from included issuer results."));
@@ -666,7 +897,9 @@
   }
 
   globalThis.PortfolioResearch = Object.freeze({
-    describe, listing, render, library, metrics, companyFacts, refreshControl, reset() {
+    describe, listing, render, library, metrics, compound, companyFacts, refreshControl, coverage,
+    status: () => ({ loading: Boolean(request), message: refreshMessage, retained: retained || secondaryRetained }),
+    reset() {
       selections = new WeakMap();
       activeControl = null;
       request?.abort();

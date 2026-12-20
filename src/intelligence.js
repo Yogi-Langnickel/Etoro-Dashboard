@@ -59,16 +59,35 @@
     });
   }
 
+  // A symbol alone cannot identify a listing. Incomplete or conflicting
+  // metadata leaves the position separate even when its value is usable.
+  function listingKey(item) {
+    const row = item.row ?? item;
+    const fields = [item.symbol, row.displayName, row.assetClass, row.exchangeName, row.assetCurrency];
+    if (row.fieldReasons?.symbol || item.evidence?.summary === "Listing conflict" ||
+        row.displayName === item.symbol || !fields.every(value => typeof value === "string" && value.trim())) return null;
+    return JSON.stringify(fields);
+  }
+
   // Preserve missing rows per group. A sum of no known amounts is unavailable.
   function breakdown(rows, key) {
-    const groups = new Map();
-    for (const item of rows) {
+    const groups = new Map(), labels = new Set(), repeated = new Set();
+    for (const [index, item] of rows.entries()) {
       const name = item[key] ?? item.name;
-      if (!groups.has(name)) groups.set(name, []);
-      groups.get(name).push(item);
+      const id = key === "symbol" ? listingKey(item) ?? index : name;
+      if (!groups.has(id)) {
+        if (labels.has(name)) repeated.add(name);
+        labels.add(name);
+        groups.set(id, { name, members: [], index });
+      }
+      groups.get(id).members.push(item);
     }
-    return [...groups].map(([name, members]) => {
+    return [...groups.values()].map(({name, members, index}) => {
       const values = members.map((item) => item.value).filter(number);
+      if (repeated.has(name)) {
+        const row = members[0].row ?? members[0];
+        name = [name, row.exchangeName, row.assetCurrency, "row " + (index + 1)].filter(Boolean).join(" · ");
+      }
       return { name, value: sum(values), known: values.length, count: members.length };
     }).sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
   }
@@ -263,7 +282,16 @@
     for (const [name, control] of Object.entries({ classes, coverage, sort, order })) {
       if ([...control.options].some((option) => option.value === filters[name])) control.value = filters[name];
     }
-    controls.append(label("Search", find), label("Asset class", classes), label("Coverage", coverage), label("Sort by", sort), label("Order", order));
+    const toggle = button("Filters", () => {
+      filters.expanded = !filters.expanded;
+      updateToggle();
+    });
+    toggle.className += " pi-filter-toggle";
+    const updateToggle = () => {
+      toggle.setAttribute("aria-expanded", String(!!filters.expanded));
+      toggle.textContent = filters.expanded ? "Hide filters" : classes.selectedIndex || coverage.selectedIndex || sort.selectedIndex || order.selectedIndex ? "Filters •" : "Filters";
+    };
+    controls.append(label("Search", find), toggle, label("Asset class", classes), label("Coverage", coverage), label("Sort by", sort), label("Order", order));
     const summary = element("div", undefined, "pi-strip");
     const count = note("");
     count.setAttribute("role", "status");
@@ -287,6 +315,7 @@
     pages.append(previous, range, next);
     root.append(pages);
     const render = () => {
+      updateToggle();
       Object.assign(filters, { query: find.value, classes: classes.value, coverage: coverage.value, sort: sort.value, order: order.value });
       const query = find.value.trim().toLowerCase();
       const sortBy = sorts[sort.value] ?? sorts["Market value"];
@@ -298,7 +327,7 @@
       const linked = matched.filter(item => item.evidence.asOf);
       const fraction = share(sum(linked.map(item => item.value).filter(number)) ?? 0, sum(matched.map(item => item.value).filter(number)));
       count.textContent = matched.length
-        ? `${matched.length} of ${rows.length} holdings · ${linked.length} with dated research (${percent(fraction)} of covered value)`
+        ? `${matched.length} of ${rows.length} holdings · ${linked.length} with dated research (${percent(fraction)} of ${matched.length === rows.length ? "" : "filtered "}covered value)`
         : "No holdings match. Clear the search or change filters.";
       const pageSize = 25;
       const last = Math.max(0, Math.ceil(matched.length / pageSize) - 1);
@@ -353,6 +382,178 @@
       classes.value = groups.includes(previous) ? previous : groups[0];
       render();
     };
+  }
+
+  function coverageStats(rows, predicate) {
+    // Missing valuations never become zero-valued holdings. Only an empty
+    // contribution to a known, positive denominator has a zero share.
+    const included = rows.filter(predicate);
+    const values = included.map(item => item.value).filter(number);
+    const total = sum(rows.map(item => item.value).filter(number));
+    return { count: included.length, valued: values.length, share: share(sum(values) ?? 0, total) };
+  }
+
+  const metricNames = {
+    revenue: "Revenue", gross: "Gross profit", operating: "Operating income", net: "Net income", eps: "Diluted EPS",
+    cashFlow: "Operating cash flow", capex: "Capital expenditure", free: "Free cash flow", assets: "Assets",
+    liabilities: "Liabilities", currentAssets: "Current assets", currentLiabilities: "Current liabilities",
+    cash: "Cash", debt: "Debt", equity: "Shareholders’ equity", shares: "Shares", dividends: "Dividends", buybacks: "Buybacks"
+  };
+  function coveragePanel(root, ctx, state) {
+    const heading = element("div", undefined, "pi-strip");
+    const providers = element("div", undefined, "pi-providers");
+    const filings = globalThis.PortfolioResearch.refreshControl(providers, ctx.refresh);
+    const crypto = globalThis.PortfolioHistory.refreshControl(providers, ctx);
+    const refreshAll = button("Refresh public research", () => {
+      if (filings.getAttribute("aria-disabled") === "true" || crypto.run.getAttribute("aria-disabled") === "true") return;
+      filings.click();
+      crypto.run.click();
+    });
+    refreshAll.className += " pi-run";
+    heading.append(element("h3", "Research coverage"), refreshAll);
+    const summary = note(""), cards = element("div", undefined, "pi-caps"), detail = element("details");
+    const groups = element("div", undefined, "pi-grid");
+    detail.append(element("summary", "Coverage by market, source, reporting depth and metric"),
+      note("Every share uses the same whole covered market value. Categories overlap. Annual revenue and net include raw SEC and local filing tags, which may cover only part of the company. Secondary facts are counted separately. Public risk history requires ≥20 linked daily returns. Metrics include secondary source facts at the anchor date. See Research for each source and period. Age uses evidence dates in UTC, independent of retrieval. A retained source may be stale even with a recent evidence date."),
+      groups);
+    const tokens = button("", () => {
+      find.value = "";
+      status.value = "Confirm token";
+      asset.selectedIndex = 0;
+      renderList();
+      status.focus();
+      controls.scrollIntoView({ block: "start" });
+    });
+    tokens.className += " pi-token-filter";
+    root.append(heading, cards, providers, tokens, summary, detail);
+
+    const controls = element("div", undefined, "pi-controls pi-audit-controls");
+    const find = element("input");
+    Object.assign(find, { type: "search", autocomplete: "off", maxLength: 120, placeholder: "Symbol or name", value: state.query ?? "" });
+    const filters = {
+      "All holdings": () => true, "Dated research": item => !!item.date, "Missing research": item => !item.date,
+      "Needs review": item => item.review, "Within one year": item => item.date && !item.review,
+      "Identity issue": item => item.issue, "Manual links": item => item.info.manual,
+      "No risk history": item => !number(item.history.volatility),
+      "Confirm token": item => item.history.confirmable, "Secondary facts": item => item.info.secondary
+    };
+    const status = dropdown(Object.keys(filters)), asset = dropdown([]);
+    status.value = state.status ?? "All holdings";
+    controls.append(label("Search", find), label("Evidence", status), label("Asset class", asset));
+    const count = note("");
+    count.setAttribute("role", "status");
+    const list = element("div", undefined, "pi-audit");
+    const body = table(list, "Research by holding", ["Holding", "Covered share", "Evidence", "Annual data", "Risk history", "Explore"]);
+    root.append(controls, count, list);
+    let rows, total;
+    function renderList() {
+      const query = find.value.trim().toLowerCase();
+      Object.assign(state, { query: find.value, status: status.value, asset: asset.value });
+      const matches = rows.filter(item => filters[status.value](item) && (!asset.selectedIndex || item.group === asset.value) &&
+        (item.name + " " + item.row.displayName).toLowerCase().includes(query));
+      count.textContent = matches.length + " of " + rows.length + " holdings · largest covered values first. Filters affect this list only.";
+      const active = body.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
+      body.replaceChildren();
+      for (const { row, evidence, name, date, info, review, history, value, group } of matches) {
+        const identity = element("div", name);
+        identity.append(element("span", group + " · " + (row.exchangeName ?? "Venue unknown")));
+        const source = element("div", date ? info.provider + " · " + date : evidence.summary || "No dated report");
+        if (date) source.append(element("span", (info.manual ? "Confirmed manually" : "Automatic") +
+          (info.retained ? " · Retained" : "") + (review ? " · Needs review" : "")));
+        if (review) source.className = "pi-caution";
+        const years = element("div", info.secondary ? "Partial" : info.years ? info.years + " FY" : "—");
+        if (info.metrics.length) years.append(element("span", info.metrics.length + (info.rawTags ? " raw tags" : " metrics")));
+        if (info.performanceYears) years.append(element("span", info.performanceYears + "y issuer return"));
+        const prices = element("div", history.asOf ? history.provider + " · " + history.asOf : history.confirmable ? "Confirm token in History" : "No linked series");
+        if (history.asOf) prices.append(element("span", history.count + " returns · " + history.gaps + " gaps"));
+        const actions = element("div", undefined, "pi-links");
+        actions.append(button("Research", () => open("research", row), "Research " + name),
+          button("History", () => open("history", row), "History " + name));
+        addRow(body, [identity, percent(share(value, total)), source, years, prices, actions]);
+      }
+      if (active) ([...body.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === active) ?? find).focus({ preventScroll: true });
+    }
+    const dated = item => !!item.date;
+    const financials = item => item.group === "Equity" && item.info.years > 0 && item.info.metrics.includes("revenue") && item.info.metrics.includes("net");
+    const prices = item => item.history.provider === "Coin Metrics" && number(item.history.volatility);
+    const funds = item => !!item.evidence.constituents?.length;
+    const updateButtons = () => {
+      crypto.update();
+      const busy = [filings, crypto.run].some(control => control.getAttribute("aria-disabled") === "true");
+      refreshAll.setAttribute("aria-disabled", String(busy));
+      refreshAll.textContent = busy ? "Refreshing…" : "Refresh public research";
+    };
+    filings.addEventListener("click", updateButtons);
+    const refresh = () => {
+      updateButtons();
+      const cutoff = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+      rows = records(ctx).map(item => {
+        const info = globalThis.PortfolioResearch.coverage(item.row);
+        const date = info.date;
+        return { ...item, info, date, review: !!date && (info.retained || date < cutoff),
+          issue: ["Listing conflict", "Identity unavailable", "Confirm identity in Research"].includes(item.evidence.summary) };
+      }).sort((a, b) => compare(a.value, b.value, true));
+      const values = rows.map(item => item.value).filter(number);
+      total = sum(values);
+      const eligible = rows.filter(i => i.history.confirmable).length;
+      tokens.hidden = !eligible;
+      tokens.textContent = "Review " + eligible + " token matches · " + rows.filter(prices).length + " linked for risk";
+      summary.textContent = ctx.money(total) + " covered long value · " + values.length + "/" + rows.length +
+        " valued rows · " + (ctx.view.omittedRowCount ?? "unknown number") + " omitted from snapshot" +
+        ". Missing values count as rows only. Public refresh sends no holdings.";
+      cards.replaceChildren();
+      for (const [name, predicate] of [["Dated incl. partial", dated], ["Annual revenue + net incl. raw tags", financials],
+        ["Public risk history", prices], ["ETF constituents · partial", funds]]) {
+        const result = coverageStats(rows, predicate);
+        const card = element("div");
+        card.append(element("span", name), element("strong", percent(result.share)), element("span", result.count + " rows · " + result.valued + " valued"));
+        cards.append(card);
+      }
+      groups.replaceChildren();
+      const group = (title, entries) => {
+        const card = element("section", undefined, "pi-card");
+        card.append(element("h4", title));
+        const grid = table(card, title, ["Group", "Rows", "Valued", "Share"]);
+        for (const [key, predicate] of entries) {
+          const stats = coverageStats(rows, predicate);
+          addRow(grid, [key, String(stats.count), String(stats.valued), percent(stats.share)]);
+        }
+        groups.append(card);
+      };
+      for (const [title, key] of [["Dated by class", item => item.group], ["Dated by exchange", item => item.row.exchangeName || unknown],
+        ["Dated by domicile / target", item => item.geography], ["Research source", item => item.info.provider || "No dated research"]]) {
+        group(title, [...new Set(rows.map(key))].map(name => [name, item => key(item) === name && (title === "Research source" || dated(item))]));
+      }
+      group("Evidence age and identity", [["Automatic", i => dated(i) && !i.info.manual], ["Confirmed manually", i => dated(i) && i.info.manual],
+        ["Within 365 days, no retention", i => dated(i) && !i.review], ["Older or retained", i => i.review], ["Identity issue", i => i.issue], ["Missing report", i => !dated(i)]]);
+      group("Annual periods and history", [["One or more FY", i => i.info.years >= 1], ["At least five FY", i => i.info.years >= 5],
+        ["At least ten FY", i => i.info.years >= 10], ["Issuer total return · ≥5 years", i => i.info.performanceYears >= 5],
+        ["Coin Metrics · ≥20 returns", prices], ["Awaiting native token check", i => i.history.confirmable],
+        ["Local assertion · ≥20 returns", i => i.history.provider === "Local assertion" && number(i.history.volatility)]]);
+      group("Annual revenue + net", [["Issuer totals", i => financials(i) && i.info.provider === "Issuer"],
+        ["Raw tags · may be partial", i => financials(i) && i.info.rawTags]]);
+      group("Secondary source", [["Secondary facts", i => i.info.secondary],
+        ["Secondary revenue + net", i => i.info.secondary && i.info.metrics.includes("revenue") && i.info.metrics.includes("net")]]);
+      group("Latest metrics including secondary", Object.entries(metricNames).map(([key, name]) => [name, i => i.info.metrics.includes(key)]));
+      const classes = ["All classes", ...new Set(rows.map(item => item.group))];
+      asset.replaceChildren(...classes.map(name => element("option", name)));
+      asset.value = classes.includes(state.asset) ? state.asset : classes[0];
+      renderList();
+    };
+    find.addEventListener("input", renderList);
+    status.addEventListener("change", renderList);
+    asset.addEventListener("change", renderList);
+    refresh();
+    return refresh;
+  }
+
+  function concentration(rows) {
+    const groups = breakdown(rows, "symbol").filter(item => number(item.value));
+    const total = sum(groups.map(item => item.value));
+    if (!number(total) || total <= 0) return null;
+    const index = sum(groups.map(item => (item.value / total) ** 2));
+    const top = n => share(sum(groups.slice(0, n).map(item => item.value)), total);
+    return { top5: top(5), top10: top(10), index, count: groups.length };
   }
 
   function stressPanel(root, ctx, groups, prior) {
@@ -436,14 +637,24 @@
     root.append(element("h3", "Whole portfolio · concentration and exposure"));
     const classes = breakdown(rows, "group");
     const scopeTotals = breakdown(rows, "symbol");
-    const largest = scopeTotals.filter(({ value }) => number(value)).slice(0, 5);
-    const topValue = sum(largest.map(({ value }) => value));
+    const valued = rows.filter(item => number(item.value));
+    const unresolved = valued.filter(item => !listingKey(item));
     const exposures = rows.map(({ row }) => row.currentExposure).filter(number);
     const { view, money } = ctx;
     root.append(note(`Available cash ${money(view.availableCash)} · used margin ${money(view.usedMargin)} · signed net exposure ${money(sum(exposures))} across ${exposures.length}/${rows.length} rows. Offsetting positions can hide gross exposure.`));
-    root.append(note(largest.length ?
-      `Largest ${largest.length} covered instruments · ${money(topValue)} · ${percent(share(topValue, ctx.equity))} of equity. Matching symbols combine direct and copy values. Missing values can change the ranking.` :
-      "No market values to rank. Margin and net exposure may still be available."));
+    root.append(note(`Rankings use ${money(sum(valued.map(item => item.value)))} of covered long value. ${rows.length - valued.length} unvalued rows and ${view.omittedRowCount ?? "an unknown number of"} omitted snapshot rows are excluded. Their value is unknown.`));
+    root.append(note(`Direct and copy rows combine only for matching symbol, name, class, venue and currency. ${unresolved.length} valued rows with unresolved or conflicting identity (${money(sum(unresolved.map(item => item.value)) ?? 0)}) stay separate. Concentration may be understated.`));
+    const metrics = concentration(rows);
+    if (metrics) {
+      const cards = element("div", undefined, "pi-caps");
+      for (const [name, value] of [["Top 5 · covered value", percent(metrics.top5)], ["Top 10 · covered value", percent(metrics.top10)],
+        ["Concentration (HHI)", metrics.index.toFixed(4)], ["Effective positions", (1 / metrics.index).toFixed(1)]]) {
+        const item = element("div");
+        item.append(element("span", name), element("strong", value));
+        cards.append(item);
+      }
+      root.append(cards, note("Based on " + metrics.count + " covered groups only. HHI sums squared shares of covered long value. Its reciprocal is the equivalent number of equally weighted positions. No look-through or correlation adjustment."));
+    }
     root.append(grid);
     const dimensions = [
       ["Instruments", scopeTotals],
@@ -493,7 +704,11 @@
     const attachment = root.querySelector?.('input[type="file"]')?.closest("details");
     const focused = document.activeElement;
     const library = root.querySelector?.(".research-library");
+    const expanded = new Set([...root.querySelectorAll("details[open] > summary")].map(el => el.textContent));
     render();
+    for (const summary of root.querySelectorAll("details > summary")) {
+      if (expanded.has(summary.textContent)) summary.parentElement.open = true;
+    }
     // Keep in-progress user-selected files only if the current listing is still eligible.
     if (attachment?.open) {
       const replacement = root.querySelector('input[type="file"]')?.closest("details");
@@ -560,7 +775,8 @@
       refresh: (reason) => {
         if (current?.view !== view) return;
         // Filings may change matches on any visible page. Never reset scenario inputs.
-        if (reason === "filings" || page === "overview") refreshEvidence?.();
+        if (reason === "filings" || page === "overview" || page === "coverage") refreshEvidence?.();
+        else if (reason === "history" && page === "history") refreshEvidence?.("history");
         else if (page === origin && (origin === "history" || selected === selection)) render();
       },
     };
@@ -584,7 +800,7 @@
       control.disabled = !view?.instruments.length && !availableWithoutHolding(control.dataset.piPage);
       control.setAttribute("aria-pressed", String(control.dataset.piPage === page));
     }
-    get("intelligence-picker").hidden = !selected || ["overview", "risk"].includes(page);
+    get("intelligence-picker").hidden = !selected || ["overview", "coverage", "risk"].includes(page);
     if (!selected) {
       if (page === "simulator" && globalThis.PortfolioSimulator) {
         globalThis.PortfolioSimulator.render(root, { view: null, row: null });
@@ -592,10 +808,10 @@
         globalThis.PortfolioResearch.library(root);
       } else if (page === "history" && globalThis.PortfolioHistory) {
         const snapshot = current;
-        globalThis.PortfolioHistory.render(root, {
+        refreshEvidence = globalThis.PortfolioHistory.render(root, {
           view, row: null,
           describe: (row) => globalThis.PortfolioResearch?.describe(row) ?? {},
-          refresh: () => { if (current?.view === snapshot.view && page === "history") render(); },
+          refresh: reason => { if (current?.view === snapshot.view && page === "history") refreshEvidence?.(reason); },
         });
       } else {
         root.append(note((view ? "No holdings returned for this profile." : "Holdings require a validated portfolio. Check the connection status above.") + " Explore public Research and History or model contributions in Simulator without an account."));
@@ -604,7 +820,9 @@
     }
     holding().selectedIndex = view.instruments.indexOf(selected);
     const ctx = context();
-    if (page === "overview" || page === "risk") {
+    if (page === "coverage") {
+      refreshEvidence = coveragePanel(root, ctx, filters.coverageView ??= {});
+    } else if (page === "overview" || page === "risk") {
       const items = records(ctx);
       const values = items.map(({ value }) => value).filter(number);
       const summary = element("details", undefined, "pi-basis");
@@ -638,7 +856,7 @@
     const repaint = !ready || current?.fx !== fx || current?.preferred !== preferred;
     current = snapshot;
     const message = get("intelligence-source");
-    const status = view ? `${view.environment === "demo" ? "Demo" : "Real"} · ${state} · ${display(view, preferred, fx).basis}` : `Portfolio data · ${state}`;
+    const status = view ? `${view.environment === "demo" ? "Demo" : "Real"} · snapshot ${state} · ${display(view, preferred, fx).basis}` : `Portfolio data · ${state}`;
     message.hidden = !!view && ["current", "partial"].includes(state) && !status.includes("FX unavailable");
     if (message.textContent !== status) message.textContent = status;
     message.dataset.state = state;
@@ -653,8 +871,8 @@
     for (const control of buttons()) control.addEventListener("click", () => open(control.dataset.piPage));
     holding().addEventListener("change", () => {
       const item = current?.view?.instruments[holding().selectedIndex];
-      if (item) open(["overview", "risk"].includes(page) ? "research" : page, item);
+      if (item) open(["overview", "coverage", "risk"].includes(page) ? "research" : page, item);
     });
   }
-  globalThis.PortfolioIntelligence = Object.freeze({ sync, reset, open, display, breakdown, share, stress, lookThrough, compare });
+  globalThis.PortfolioIntelligence = Object.freeze({ sync, reset, open, display, breakdown, share, stress, lookThrough, compare, concentration, coverageStats });
 })();

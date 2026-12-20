@@ -13,8 +13,8 @@ const [, , modulePath, executablePath] = process.argv;
 assert.ok(modulePath && isAbsolute(modulePath) && (!executablePath || isAbsolute(executablePath)), "Provide absolute Playwright and optional Chromium paths.");
 const { chromium } = await import(pathToFileURL(modulePath).href);
 
-function syntheticPortfolio(environment) {
-  const symbols = environment === "real" ? ["MSFT", "IVV", "SPY", "UNSUPPORTED"] : ["DEMOONLY"];
+function syntheticPortfolio(environment, empty = false) {
+  const symbols = empty ? [] : environment === "real" ? ["MSFT", "IVV", "SPY", "UNSUPPORTED"] : ["DEMOONLY", "LTC", "SYN"];
   const aggregate = syntheticAggregate(), breakdown = syntheticBreakdown(), n = symbols.length;
   const timestamp = new Date().toISOString();
   const cash = environment === "demo" ? 123456.78 : 900;
@@ -30,8 +30,9 @@ function syntheticPortfolio(environment) {
         rateTimestamp: environment === "demo" ? undefined : timestamp, leverage: symbol === "UNSUPPORTED" ? 2 : 1 }],
     })),
   }), symbols.map((symbol, i) => ({
-    symbol, instrumentId: i + 1, displayName: "Synthetic " + symbol,
-    assetClass: ["IVV", "SPY"].includes(symbol) ? "ETF" : "Equity", exchangeName: i ? "NYSE Arca" : "Nasdaq",
+    symbol, instrumentId: i + 1, displayName: ({ LTC: "Litecoin", MSFT: "Microsoft", IVV: "iShares Core S&P 500 ETF", SPY: "SPDR S&P 500 ETF Trust" })[symbol] ?? "Synthetic " + symbol,
+    assetClass: symbol === "LTC" ? "Crypto" : ["IVV", "SPY"].includes(symbol) ? "ETF" : "Equity",
+    exchangeName: symbol === "LTC" ? "Digital Currency" : symbol === "SYN" ? "NYSE" : i ? "NYSE Arca" : "Nasdaq",
   })));
   return { ok: true, mode: "read-only", data, cache: {
     state: "hit", cachedAt: timestamp, ttlMs: 300000, expiresAt: new Date(Date.parse(timestamp) + 300000).toISOString(),
@@ -46,8 +47,10 @@ async function listen(server) {
 async function exercise(browser, base, parent, embedded) {
   const page = await browser.newPage({ serviceWorkers: "block" });
   page.setDefaultTimeout(8000);
-  let errors = 0, history = 0, pending, completed, failure = false;
+  let errors = 0, history = 0, pending, completed, failure = false, empty = false;
   const requests = [];
+  let secondary = 0, releaseCrypto, pendingClear;
+  const delayedCrypto = new Promise(resolve => { releaseCrypto = resolve; });
   let releaseFilings, releaseConflict, filingRequests = 0;
   const conflict = new Promise(resolve => { releaseConflict = resolve; });
   const filings = new Promise(resolve => { releaseFilings = resolve; });
@@ -73,12 +76,32 @@ async function exercise(browser, base, parent, embedded) {
         finally { completed(); }
         return;
       }
-      return route.fulfill({ json: syntheticPortfolio(environment) });
+      return route.fulfill({ json: syntheticPortfolio(environment, empty) });
+    }
+    if (url.pathname === "/api/etoro/market/chart" && url.searchParams.get("symbol") === "LTC") {
+      if (url.searchParams.get("environment") !== "demo" || url.searchParams.get("period") !== "1y") errors++;
+      if (pendingClear) await pendingClear;
+      const points = [{ at: "2025-01-01T00:00:00.000Z", close: 10 }, { at: "2025-01-02T00:00:00.000Z", close: 11 }];
+      return route.fulfill({ json: { ok: true, environment: "demo", cache: syntheticPortfolio("demo").cache,
+        data: { symbol: "LTC", displayName: "Litecoin", period: "1y", resolution: "exact", interval: "OneDay",
+          pointCount: points.length, points, providerUpdatedAt: points.at(-1).at, changePercent: 10 } } });
     }
     if (url.pathname === "/api/fx/reference") {
       const now = new Date().toISOString();
       return route.fulfill({ json: { ok: true, data: { source: "ECB", basis: "units-per-EUR", rateDate: now.slice(0, 10),
         receivedAt: now, freshness: "current", rates: { EUR: 1, USD: 1, AUD: 1.5 } } } });
+    }
+    if (url.pathname === "/api/research/public-universe") {
+      if (url.search) errors++;
+      if (++secondary === 1) {
+        await filings;
+        return route.fulfill({ status: 503, json: { ok: false } });
+      }
+      return route.fulfill({ json: { ok: true, data: {
+        source: "JANalytics", receivedAt: new Date().toISOString(), rows: [{
+          symbol: "SYN", exchange: "NYSE", name: "Synthetic SYN", cik: 1, profileDate: "2026-01-31", omitRevenue: false, facts: { revenue: { value: 10000, end: "2025-12-31" } }
+        }]
+      } } });
     }
     if (url.pathname === "/api/research/annual-facts") {
       if (url.search) errors++;
@@ -98,7 +121,18 @@ async function exercise(browser, base, parent, embedded) {
     }
     if (url.pathname === "/api/research/crypto-history") {
       if (url.search) errors++;
-      history++;
+      if (pendingClear) await pendingClear;
+      if (++history === 3) {
+        await delayedCrypto;
+        const dates = Array.from({ length: 90 }, (_, i) => new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10));
+        const symbols = ["BTC", "ETH", "LTC", "XRP", "DOGE", "ADA", "SOL", "BCH", "DOT", "LINK", "AVAX", "XLM"];
+        const assets = Object.fromEntries(symbols.map((key, n) => [key, dates.map((date, i) => ({
+          date, price: 100 + i + n * (i % 2), supply: null, cap: null, transactions: null, active: null
+        }))]));
+        return route.fulfill({ json: { ok: true, data: {
+          start: dates[0], end: dates.at(-1), receivedAt: new Date().toISOString(), failed: 0, limited: false, assets
+        } } });
+      }
       return route.fulfill({ status: 429, json: { ok: false, error: { code: "HISTORY_RATE_LIMITED" } } });
     }
     return route.continue();
@@ -155,11 +189,14 @@ async function exercise(browser, base, parent, embedded) {
   await content.getByRole("searchbox").fill("");
   await content.getByRole("button", { name: "Refresh US filings" }).click();
   await content.getByRole("button", { name: /Research MSFT/ }).click();
+  const definitions = content.locator("summary").filter({ hasText: "Metric definitions and gaps" }).first();
+  await definitions.press("Enter");
   const cik = content.getByLabel(/Verified issuer CIK/);
   await content.locator("summary").filter({ hasText: "Attach public US company facts locally" }).click();
   await cik.fill("123");
   releaseFilings();
-  await content.getByText(/SEC access limited/).waitFor();
+  await content.getByText(/SEC access limited.*JANalytics unavailable/).waitFor();
+  assert.ok(await definitions.evaluate(el => el.parentElement.open));
   assert.equal(await cik.inputValue(), "123");
   assert.ok(await cik.evaluate(el => el.ownerDocument.activeElement === el));
   assert.equal(await content.getByRole("button", { name: "Refresh US filings" }).isEnabled(), true);
@@ -183,7 +220,15 @@ async function exercise(browser, base, parent, embedded) {
   await view.locator("#portfolio-inspector").waitFor();
   await page.keyboard.press("Escape");
   assert.ok(await row.evaluate(el => el.ownerDocument.activeElement === el));
-  await row.press("Enter");
+  // A queued native close event from a previous opening must not dismiss
+  // a newly opened inspector. Reopen it in the same task to force the race.
+  await row.evaluate(async el => {
+    el.click();
+    el.ownerDocument.getElementById("portfolio-inspector-close").click();
+    el.click();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await view.locator("#portfolio-inspector").isVisible(), true, "Stale close dismissed reopened inspector");
   await view.locator("#intelligence-simulator-open").press("Enter");
   assert.equal(await view.locator("#portfolio-inspector").isVisible(), false);
   await content.getByLabel("Scenario A · New funding").fill("300");
@@ -196,17 +241,36 @@ async function exercise(browser, base, parent, embedded) {
 
   for (const [width, height] of [[286, 593], [320, 700], [375, 810], [768, 900], [1024, 768], [1280, 800], [1366, 768], [1440, 900]]) {
     await page.setViewportSize({ width, height });
-    for (const key of ["simulator", "research", "risk", "overview", "history"]) {
+    for (const key of ["simulator", "research", "risk", "overview", "coverage", "history"]) {
       await open(key);
       assert.doesNotMatch(await content.innerText(), /could not (load|be displayed)/);
       if (key === "overview") {
         if (width <= 375) {
           const offsets = await section.locator("[data-pi-page]").evaluateAll(buttons => buttons.map(button => button.offsetTop));
-          assert.deepEqual(offsets.map(offset => offset === offsets[0]), [true, true, true, false, false]);
+          assert.deepEqual(offsets.map(offset => offset === offsets[0]), [true, true, true, false, false, false]);
           assert.equal(offsets[3], offsets[4]);
+          assert.equal(offsets[3], offsets[5]);
+          const toggle = content.locator(".pi-filter-toggle");
+          assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+          await toggle.press("Enter");
+          assert.equal(await content.getByLabel("Asset class").isVisible(), true);
+          await toggle.press("Enter");
         }
         await content.locator(".pi-context summary").first().click();
         await content.locator(".pi-context dd").first().waitFor();
+      }
+      if (key === "risk") {
+        assert.match(await content.innerText(), /Top 5 · covered value/);
+        assert.match(await content.innerText(), /Top 10 · covered value/);
+      }
+      if (key === "coverage") {
+        assert.equal(await view.locator("#intelligence-holding").isVisible(), false);
+        assert.equal(await content.locator(".pi-caps strong").count(), 4);
+        assert.match(await content.innerText(), /(?:0|unknown number) omitted from snapshot/);
+        await content.locator("summary").filter({ hasText: /Coverage by market/ }).press("Enter");
+        await content.getByRole("table", { name: "Latest metrics including secondary" }).waitFor();
+        assert.match(await content.innerText(), /Annual revenue \+ net incl. raw tags/);
+        assert.match(await content.innerText(), /Raw tags · may be partial/);
       }
       const defects = await section.evaluate(el => {
         const bad = [];
@@ -227,11 +291,26 @@ async function exercise(browser, base, parent, embedded) {
     }
   }
   assert.equal(history, 0);
-  const crypto = content.getByRole("button", { name: /Load BTC/ });
+  const crypto = content.getByRole("button", { name: /Load crypto/ });
   if (!await crypto.isVisible()) await content.locator("summary").filter({ hasText: /BTC/ }).first().click();
   await crypto.click();
   await content.getByText(/Rate limited/).waitFor();
   assert.equal(history, 1);
+  await open("coverage");
+  const caps = await content.locator(".pi-caps").innerText();
+  await content.getByRole("combobox", { name: "Evidence" }).selectOption("Identity issue");
+  assert.equal(await content.locator(".pi-audit tbody tr").count(), 1);
+  assert.equal(await content.locator(".pi-caps").innerText(), caps);
+  const refreshResearch = content.getByRole("button", { name: "Refresh public research" });
+  await refreshResearch.press("Enter");
+  await refreshResearch.waitFor();
+  assert.equal(filingRequests, 3);
+  assert.equal(secondary, 3);
+  await content.getByText(/JANalytics · 1 listings/).waitFor();
+  assert.equal(history, 2);
+  assert.ok(await refreshResearch.evaluate(el => el.ownerDocument.activeElement === el));
+  await content.getByRole("button", { name: /Research IVV/ }).press("Enter");
+  assert.equal(await section.locator("[data-pi-page=research]").getAttribute("aria-pressed"), "true");
   await open("simulator");
   await view.locator("#intelligence-holding").selectOption({ index: 3 });
   assert.match(await content.innerText(), /leveraged/);
@@ -253,9 +332,94 @@ async function exercise(browser, base, parent, embedded) {
   const timeout = AbortSignal.timeout(8000);
   await Promise.race([settled, new Promise((_, reject) => timeout.addEventListener("abort", () => reject(timeout.reason)))]);
   await section.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.doesNotMatch(await section.textContent(), /Synthetic MSFT|Synthetic IVV|Synthetic SPY|Synthetic UNSUPPORTED/);
+  assert.doesNotMatch(await section.textContent(), /Microsoft|iShares Core S&P 500 ETF|SPDR S&P 500 ETF Trust|Synthetic UNSUPPORTED/);
   await open("simulator");
   assert.equal(await content.getByLabel("Scenario A · Purchase before fee").inputValue(), "1000");
+  await open("coverage");
+  await content.locator(".pi-audit").getByText(/JANalytics · 2025-12-31/).waitFor();
+  // Keep a newer broker observation focused while the Coverage request finishes.
+  await crypto.click();
+  await content.getByRole("button", { name: /History SYN/ }).click();
+  await view.locator("#intelligence-holding").selectOption({ index: 1 });
+  await content.getByRole("button", { name: "1 year", exact: true }).click();
+  const broker = content.getByRole("slider", { name: /LTC · eToro close/ });
+  await broker.press("Home");
+  releaseCrypto();
+  await content.getByRole("button", { name: "Confirm native Litecoin · LTC" }).waitFor();
+  assert.equal(await broker.inputValue(), "0");
+  assert.ok(await broker.evaluate(el => el.ownerDocument.activeElement === el));
+  assert.match(await content.innerText(), /2 daily candles/);
+  await open("coverage");
+  await content.getByRole("button", { name: /Review 1 token/ }).press("Enter");
+  assert.equal(await content.locator(".pi-audit tbody tr").count(), 1);
+  await content.getByRole("button", { name: /History LTC/ }).press("Enter");
+  await content.getByRole("button", { name: "Confirm native Litecoin · LTC" }).press("Enter");
+  await content.getByRole("button", { name: "Rolling 60" }).press("Enter");
+  const slider = content.getByRole("slider", { name: /rolling 60 intervals/ });
+  await slider.press("Home");
+  assert.match(await slider.getAttribute("aria-valuetext"), /2025-01-01 · —/);
+  const heatmap = content.getByRole("table", { name: "Correlation heatmap" });
+  assert.equal(await heatmap.locator("tbody tr").count(), 12);
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await section.evaluate(el => el.ownerDocument.documentElement.scrollWidth - el.ownerDocument.defaultView.innerWidth), 0);
+    assert.equal(await heatmap.evaluate(el => getComputedStyle(el).display), "table");
+    if (width === 1440) assert.ok(await heatmap.evaluate(el => el.parentElement.scrollWidth <= el.parentElement.clientWidth));
+    assert.equal(await heatmap.locator("td").evaluateAll(cells => cells.filter(cell => cell.clientWidth < 48 ||
+      cell.scrollWidth > cell.clientWidth + 2).length), 0);
+  }
+  await open("coverage");
+  await content.getByRole("combobox", { name: "Evidence" }).selectOption("All holdings");
+  await content.getByText(/Coin Metrics · 2025-03-31/).waitFor();
+  await content.getByRole("button", { name: "Load crypto history" }).click();
+  await content.getByText(/Prior prices retained/).waitFor();
+  assert.doesNotMatch(await content.innerText(), /Coin Metrics · 2025-03-31/);
+  // Clear invalidates both histories. Nothing pending may leave stale status
+  // behind, repopulate the chart or hide the next deliberate read.
+  await content.getByRole("button", { name: /History LTC/ }).click();
+  const year = content.getByRole("button", { name: "1 year", exact: true });
+  const clear = content.getByRole("button", { name: "Clear histories" });
+  async function clearPending(startBroker) {
+    let release;
+    pendingClear = new Promise(resolve => { release = resolve; });
+    const chartResponse = startBroker && page.waitForResponse(r => r.url().includes("/api/etoro/market/chart"));
+    if (startBroker) {
+      await year.click();
+      await content.getByText(/Loading LTC/).waitFor();
+    }
+    const request = page.waitForRequest(r => r.url().includes("/api/research/crypto-history"));
+    await crypto.click();
+    await request;
+    await clear.click();
+    release();
+    pendingClear = null;
+    if (chartResponse) await chartResponse;
+    await section.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.doesNotMatch(await content.innerText(), /Loading LTC|Loading public history|Prior prices retained|daily candles|Rate limited/);
+    assert.equal(await clear.count(), 0);
+    assert.equal(await broker.count(), 0);
+    assert.equal(await crypto.getAttribute("aria-disabled"), "false");
+  }
+  await clearPending(true);
+  await year.click();
+  await broker.waitFor();
+  await crypto.click();
+  await content.getByText(/Rate limited/).waitFor();
+  assert.equal(await broker.count(), 1, "ordinary public failure must preserve the chart");
+  await clearPending(false);
+  await content.getByText(/Choose a window to request/).waitFor();
+  // Use the dashboard's real refresh path so its periodic freshness check
+  // sees the same empty snapshot throughout this no-holdings exercise.
+  empty = true;
+  await view.locator("#refresh-etoro").click();
+  await content.getByText(/No holdings returned for this profile/).waitFor();
+  await open("history");
+  await content.getByText("Public instrument histories").waitFor();
+  // Exercise a complete one-second freshness interval with the panel open.
+  await section.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
+  assert.ok(await content.getByText("Public instrument histories").isVisible());
+  await clearPending(false);
+  assert.equal(await year.count(), 0);
   assert.equal(await section.evaluate(() => localStorage.length + sessionStorage.length), 0);
   assert.equal(errors, 0, "Unexpected page error, external request, query or mutation");
   await page.close();

@@ -1,5 +1,6 @@
 import { createEcbReferenceAdapter } from "./ecb-fx.mjs";
 import { denyOfflineProviderFetch, loadOfflineEtoroConfig } from "./offline-config.mjs";
+import { createPublicUniverseReader } from "./public-universe.mjs";
 import { createAnnualFactsReader } from "./annual-facts.mjs";
 import { createCryptoHistory } from "./coinmetrics.mjs";
 import { createMoneyMakerAdapter, BOT_CAPABILITY_REGISTRY, OfflineOperationError } from "./money-maker-adapter.mjs";
@@ -57,12 +58,14 @@ const DEFAULT_PORT = 4173;
 const publicFxReference = createEcbReferenceAdapter();
 const publicCryptoHistory = createCryptoHistory();
 const publicAnnualFacts = createAnnualFactsReader();
+const publicUniverse = createPublicUniverseReader();
 
 export const INTERNAL_API_ROUTES = Object.freeze([
   "/api/health",
   "/api/fx/reference",
   "/api/research/crypto-history",
   "/api/research/annual-facts",
+  "/api/research/public-universe",
   "/api/etoro/status",
   "/api/etoro/profile-status",
   "/api/etoro/identity",
@@ -612,7 +615,8 @@ async function handleApiRoute(pathname, response, options) {
     return;
   }
 
-  if (pathname === "/api/research/crypto-history" || pathname === "/api/research/annual-facts") {
+  const universe = pathname === "/api/research/public-universe";
+  if (universe || pathname === "/api/research/crypto-history" || pathname === "/api/research/annual-facts") {
     const annual = pathname === "/api/research/annual-facts";
     if (options.searchParams.size || getRequestHeader(options.request, "transfer-encoding") ||
         Number(getRequestHeader(options.request, "content-length") ?? "0") !== 0 || options.request.body) {
@@ -622,11 +626,16 @@ async function handleApiRoute(pathname, response, options) {
     try {
       // The managed offline runner may predate individual public adapters.
       if (loadConfig === loadOfflineEtoroConfig || fetchEndpoint === denyOfflineProviderFetch) await denyOfflineProviderFetch();
-      const read = annual ? options.fetchAnnualFacts ?? publicAnnualFacts : options.fetchCryptoHistory ?? publicCryptoHistory;
+      const read = universe ? options.fetchPublicUniverse ?? publicUniverse :
+        annual ? options.fetchAnnualFacts ?? publicAnnualFacts : options.fetchCryptoHistory ?? publicCryptoHistory;
       sendJson(response, 200, { ok: true, data: await read() });
     } catch (error) {
+      if (annual && error?.status === 403) {
+        sendJson(response, 403, { ok: false, error: { code: "FACTS_ACCESS_DENIED" } });
+        return;
+      }
       const limited = error?.status === 429;
-      const code = (annual ? "FACTS" : "HISTORY") + (limited ? "_RATE_LIMITED" : "_UNAVAILABLE");
+      const code = (universe ? "UNIVERSE" : annual ? "FACTS" : "HISTORY") + (limited ? "_RATE_LIMITED" : "_UNAVAILABLE");
       sendJson(response, limited ? 429 : 503, { ok: false, error: { code } });
     }
     return;

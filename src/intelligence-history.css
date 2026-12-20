@@ -10,9 +10,15 @@
 .pi-h-link, .pi-h-link code { display: block; }
 .pi-h-link { margin: .5rem 0; }
 .pi-h-link code { user-select: all; font-size: .82rem; color: var(--muted); }
-.pi-history .pi-h-neg, .pi-history .pi-h-pos { display: block; padding: .45rem; border-radius: .3rem; font-variant-numeric: tabular-nums; }
-.pi-history .pi-h-neg { background: #73461b; }
-.pi-history .pi-h-pos { background: #194c78; }
+.pi-history .pi-h-neg, .pi-history .pi-h-pos { display: block; padding: .35rem .25rem; color: #fff; border-radius: .3rem; font-variant-numeric: tabular-nums; }
+.pi-history .pi-h-neg { background: #392716; }
+.pi-history .pi-h-neg.level-1 { background: #603614; }
+.pi-history .pi-h-neg.level-2 { background: #824316; }
+.pi-history .pi-h-neg.level-3 { background: #9c530a; }
+.pi-history .pi-h-pos { background: #182a3a; }
+.pi-history .pi-h-pos.level-1 { background: #1b3f60; }
+.pi-history .pi-h-pos.level-2 { background: #155486; }
+.pi-history .pi-h-pos.level-3 { background: #066eb4; }
 .pi-h-chart { margin: .8rem 0; padding: .65rem; border: 1px solid var(--line); border-radius: .5rem; }
 .pi-h-chart svg { display: block; width: 100%; min-height: 8rem; max-height: 16rem; background: var(--surface); }
 .pi-h-chart h4 { margin: 0; }
@@ -34,5 +40,9 @@
   .pi-history .pi-h-records tr td { display: flex; gap: .5rem; justify-content: space-between; align-items: center; white-space: normal; }
   .pi-history .pi-h-records tr td:first-child { position: static; background: var(--surface-strong); }
   .pi-history .pi-h-records tr td::before { content: attr(data-label); text-align: left; color: #b5c2d1; }
-  .pi-history .pi-scroll:not(.pi-h-records) tr > :first-child { position: static; }
 }
+
+.pi-history .pi-scroll:not(.pi-h-records) :is(th,td) { min-width: 4.5rem; white-space: nowrap; padding: .25rem; text-align: center; }
+.pi-history .pi-scroll:not(.pi-h-records) tr > :first-child { position: sticky; left: 0; background: var(--surface-strong); }
+.pi-history .pi-scroll:not(.pi-h-records) thead th:first-child { z-index: 2; }
+.pi-history .pi-h-records td { overflow-wrap: anywhere; }

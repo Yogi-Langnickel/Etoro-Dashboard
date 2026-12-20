@@ -39,14 +39,16 @@ test("only explicit GBX assets derive pence from validated current ECB pounds wi
   }
 });
 
+const listing = { displayName: "Synthetic", assetClass: "Equity", exchangeName: "Nasdaq", assetCurrency: "USD" };
+
 test("market share uses positive account equity only and never renormalises partial holdings", () => {
   assert.equal(share(100, 500), 20);
   assert.equal(share(100.25, 1000), 10.025);
   assert.equal(share(null, 1), null);
   for (const unknown of [null, -1, 0, "2", NaN, Number.MIN_VALUE]) assert.equal(share(200, unknown), null);
   const rows = [
-    { symbol: "SYN", name: "SYN direct", value: 25.5 },
-    { symbol: "SYN", name: "SYN copy", value: 4.5 },
+    { ...listing, symbol: "SYN", name: "SYN direct", value: 25.5 },
+    { ...listing, symbol: "SYN", name: "SYN copy", value: 4.5 },
     { symbol: null, name: "UNKNOWN.1", value: null },
     { symbol: null, name: "UNKNOWN.2", value: 0 },
   ];
@@ -216,4 +218,40 @@ test("account views clear in place and age without destroying an edited simulati
   api.reset();
   assert.equal(content.children.length, 0);
   assert.ok(resets >= 2);
+});
+
+test("coverage keeps the portfolio denominator, including unclassified rows with known value", () => {
+  const { coverageStats } = globalThis.PortfolioIntelligence;
+  const rows = [{ value: 30, research: true }, { value: null, research: true }, { value: 70 }, { value: 0 }];
+  assert.deepEqual(coverageStats(rows, item => item.research), { count: 2, valued: 1, share: 30 });
+  assert.deepEqual(coverageStats(rows, () => false), { count: 0, valued: 0, share: 0 });
+  assert.deepEqual(coverageStats([{ value: null }, { value: 0 }], () => true), { count: 2, valued: 1, share: null });
+});
+
+test("concentration combines matching listings and limits ranks to covered values", () => {
+  const { concentration } = globalThis.PortfolioIntelligence;
+  const rows = Array.from({ length: 11 }, (_, i) => ({ ...listing, symbol: "TEST" + i, value: 10 }));
+  rows.push({ ...listing, symbol: "TEST0", value: 10 }, { symbol: "MISSING", value: null });
+  const metrics = concentration(rows);
+  assert.equal(metrics.top5, 50);
+  assert.equal(metrics.top10, 11000 / 120);
+  assert.equal(metrics.count, 11);
+  assert.ok(Math.abs(metrics.index - 14 / 144) < 1e-12);
+  assert.equal(concentration([{ value: 0 }, { value: null }]), null);
+});
+
+test("unresolved or incompatible instruments with equal labels remain separate in ranks and HHI", () => {
+  const { concentration } = globalThis.PortfolioIntelligence;
+  const known = { symbol: "SYN", name: "SYN · direct", value: 100, row: listing };
+  const unresolved = { ...known, symbol: null, name: "Unresolved · direct" };
+  const pairs = [[unresolved, unresolved], [known, { ...known, evidence: { summary: "Listing conflict" } }]];
+  for (const patch of [{ assetClass: "ETF" }, { exchangeName: "NYSE" }, { exchangeName: null }, { assetCurrency: "GBP" },
+    { displayName: "Different name" }, { fieldReasons: { symbol: "Unavailable" } }]) {
+    pairs.push([known, { ...known, row: { ...listing, ...patch } }]);
+  }
+  for (const rows of pairs) {
+    assert.equal(new Set(breakdown(rows, "symbol").map(x => x.name)).size, 2);
+    assert.equal(concentration(rows).count, 2);
+    assert.equal(concentration(rows).index, .5);
+  }
 });
