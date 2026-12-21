@@ -99,11 +99,27 @@
   // Annual report or Item 5 of the linked 10-K. Selected annual total-return
   // observations, rounded as published. Labels denote reporting periods,
   // not exchange sessions or quoted prices. Each pair starts at USD 100.
-  function performance(periods, stock, index, filing, basis) {
-    return { benchmark: "S&P 500", filing, basis, rows: periods.map((period, i) => [period, stock[i], index[i]]) };
+  function performance(periods, stock, index, filing, basis, benchmark = "S&P 500") {
+    return { benchmark, filing, basis, rows: periods.map((period, i) => [period, stock[i], index[i]]) };
   }
   const dec25 = ["2020-12", "2021-12", "2022-12", "2023-12", "2024-12", "2025-12"];
   const dec25Index = [100, 128.71, 105.40, 133.10, 166.40, 196.16];
+
+  // Item 402(v)(2)(iv), columns (f) and (g). Each table starts at the
+  // last close before FY2021 and ends at the corresponding fiscal year end.
+  // https://www.law.cornell.edu/cfr/text/17/229.402
+  const proxy = {
+    ANET: edgar + "1596532/000119312526158942/d66465ddef14a.htm",
+    GOOG: edgar + "1652044/000130817926000342/goog-20260424.htm",
+    META: edgar + "1326801/000162828026025532/meta-20260416.htm",
+    NFLX: edgar + "1065280/000119312526159286/d20613ddef14a.htm",
+    PLTR: edgar + "1321655/000132165526000019/pltr-20260423.htm",
+    TSLA: edgar + "1318605/000110465926116700/tm267596-1_def14a.htm"
+  };
+  function proxyReturn(symbol, stock, index, benchmark, detail) {
+    return performance(dec25.map(month => month + "-31"), stock, index, proxy[symbol],
+      "2026 proxy · Pay versus performance. December 31 fiscal dates, including weekends. " + detail, benchmark);
+  }
 
   // Use the later 10-K for all three of its comparative years. The two
   // preceding columns are from the earlier 10-K after checking its overlap
@@ -145,6 +161,13 @@
     }),
     report({
       symbol: "META", name: "Meta Platforms · Class A", sector: "Communication services", exchange: "Nasdaq", cik: 1326801,
+      checked: "2026-12-22",
+      performance: proxyReturn("META", [100, 123.13, 44.05, 129.58, 215.16, 243.32],
+        [100, 131.33, 92.25, 151.42, 263.18, 445.33], "Meta compensation peers",
+        "Listed Class A, formerly FB. Meta uses its compensation peers, a company-selected comparison."),
+      symbolSource: "https://investor.atmeta.com/investor-news/press-release-details/2022/Meta-Platforms-Inc.-to-Change-Ticker-Symbol-to-META-on-June-9/default.aspx",
+      valuation: [["2024-12-31", 585.51, 23.86, edgar + "1326801/000132680125000017/meta-20241231.htm"],
+        ["2025-12-31", 660.09, 23.49, proxy.META]],
       filing: edgar + "1326801/000162828026003942/meta-20251231.htm", signed: "2026-01-28",
       earlier: { filing: edgar + "1326801/000132680124000012/meta-20231231.htm", signed: "2024-02-01" },
       start: "2021-01-01", years: [
@@ -181,6 +204,11 @@
     }),
     report({
       symbol: "TSLA", name: "Tesla", sector: "Consumer discretionary", exchange: "Nasdaq", cik: 1318605,
+      checked: "2026-12-22",
+      performance: proxyReturn("TSLA", [100, 150, 52, 106, 172, 191], [100, 146, 94, 140, 201, 233],
+        "SIC 3711 motor vehicles", "Whole dollars. Industry peers weighted by initial market value. Tesla reports no cash dividends."),
+      valuation: [["2024-12-31", 403.84, 2.04, edgar + "1318605/000110465925090866/tm252289-12_def14a.htm"],
+        ["2025-12-31", 449.72, 1.08, proxy.TSLA]],
       filing: edgar + "1318605/000162828026003952/tsla-20251231.htm", signed: "2026-01-28",
       earlier: { filing: edgar + "1318605/000162828024002390/tsla-20231231.htm", signed: "2024-01-26" },
       start: "2021-01-01", years: [
@@ -198,6 +226,13 @@
     }),
     report({
       symbol: "NFLX", name: "Netflix", sector: "Communication services", exchange: "Nasdaq", cik: 1065280,
+      checked: "2026-12-22",
+      performance: proxyReturn("NFLX", [100, 111.41, 54.53, 90.04, 164.84, 173.40],
+        [100, 97.88, 59.35, 86.60, 115.41, 138.27], "RDG Internet Composite",
+        "Proxy note 3 identifies the internet peer index. The ten-for-one split is already reflected."),
+      valuation: [["2024-12-31", 891.32 / 10, 1.98, edgar + "1065280/000119312525084425/d867701ddef14a1.pdf#page=75"],
+        ["2025-12-31", 93.76, 2.53, proxy.NFLX]],
+      valuationBasis: "2024 close USD 891.32 divided by ten to match the split-adjusted EPS in the 2025 filing.",
       filing: edgar + "1065280/000106528026000034/nflx-20251231.htm", signed: "2026-01-23",
       earlier: { filing: edgar + "1065280/000106528024000030/nflx-20231231.htm", signed: "2024-01-26" },
       start: "2021-01-01", years: [
@@ -215,6 +250,13 @@
     }),
     report({
       symbol: "PLTR", name: "Palantir Technologies · Class A", sector: "Technology", exchange: "Nasdaq", cik: 1321655,
+      checked: "2026-12-22",
+      performance: proxyReturn("PLTR", [100, 77.32, 27.26, 72.91, 321.15, 754.78],
+        [100, 134.53, 96.60, 152.48, 208.30, 258.38], "S&P 500 Information Technology",
+        "Class A moved from NYSE to Nasdaq on 26 November 2024. The issuer reports no dividends during this period."),
+      venueSource: edgar + "1321655/000132165525000022/pltr-20241231.htm",
+      valuation: [["2024-12-31", 75.63, 0.19, edgar + "1321655/000132165525000057/pltr-20250424.htm"],
+        ["2025-12-31", 177.75, 0.63, proxy.PLTR]],
       filing: edgar + "1321655/000132165526000011/pltr-20251231.htm", signed: "2026-02-17",
       earlier: { filing: edgar + "1321655/000132165524000022/pltr-20231231.htm", signed: "2024-02-20" },
       start: "2021-01-01", years: [
@@ -324,6 +366,10 @@
     }),
     report({
       symbol: "CRM", name: "Salesforce", sector: "Technology", exchange: "NYSE", cik: 1108524,
+      checked: "2026-12-22",
+      performance: performance(["2021-01-31", "2022-01-31", "2023-01-31", "2024-01-31", "2025-01-31", "2026-01-31"],
+        [100, 103, 74, 125, 151, 94], [100, 122, 110, 130, 163, 187], undefined,
+        "January 31 fiscal dates, including weekends. Rounded to whole dollars in the issuer’s cumulative total return table."),
       filing: edgar + "1108524/000110852426000060/crm-20260131.htm", signed: "2026-03-02",
       earlier: { filing: edgar + "1108524/000110852424000005/crm-20240131.htm", signed: "2024-03-06" },
       start: "2021-02-01", years: [
@@ -406,6 +452,12 @@
     },
     {
       ...annual, symbol: "ANET", sector: "Technology", sic: "3576", name: "Arista Networks", exchange: "NYSE", cik: 1596532,
+      checked: "2026-12-22",
+      performance: proxyReturn("ANET", [100, 198, 167, 324, 608, 721], [100, 121, 109, 124, 141, 163],
+        "NYSE Composite", "Whole dollars. The peer index includes reinvested dividends."),
+      valuation: [["2024-12-31", 110.53, 2.23, edgar + "1596532/000119312525082860/d916017ddef14a.htm"],
+        ["2025-12-31", 131.03, 2.75, proxy.ANET]],
+      valuationBasis: "Both closes follow the December 2024 four-for-one split.",
       asOf: "2026-02-12", filed: "2026-02-17", filing: edgar + "1596532/000159653226000013/anet-20251231.htm",
       release: "https://investors.arista.com/Communications/Press-Releases-and-Events/Press-Release-Detail/2026/Arista-Networks-Inc--Reports-Fourth-Quarter-and-Year-End-2025-Financial-Results/default.aspx",
       earlier: { filing: edgar + "1596532/000159653224000043/anet-20231231.htm", signed: "2024-02-12" },
@@ -417,7 +469,8 @@
         ["2025-12-31", { revenue: 9005.7, operating: 3856.1, net: 3511.4, eps: 2.75, assets: 19448.6, liabilities: 7078.1, equity: 12370.5, currentAssets: 16387, currentLiabilities: 5376.5, cashFlow: 4371.9 }]
       ],
       summary: "Arista supplies networking products and services for data centres and enterprise networks. Service revenue reached USD 1.43bn in 2025.",
-      result: "Reported gross margin held at 64.1% in 2024 and 2025. Older operating profit is omitted because the filings differ slightly for 2023. Equipment purchases include intangibles and are excluded.",
+      result: "Reported gross margin held at 64.1% in 2024 and 2025. The 2023 operating profit shown here follows the 2025 filing. Earlier filings differ. Equipment purchases include intangibles and are excluded.",
+      priorComparative: edgar + "1596532/000159653225000028/anet-20241231.htm",
       thesis: "Larger networks could support recurring service demand alongside equipment sales.",
       risk: "A limited number of large buyers can change their spending plans abruptly.",
       test: "Watch service revenue after the next equipment cycle. A sustained decline despite product growth would weaken the recurring demand case."
@@ -443,6 +496,15 @@
     },
     ...["GOOG", "GOOGL"].map(symbol => ({
       ...annual, symbol, sector: "Communication services", sic: "7370", name: "Alphabet", exchange: "Nasdaq", cik: 1652044,
+      ...(symbol === "GOOG" ? {
+        checked: "2026-12-22",
+        performance: proxyReturn("GOOG", [100, 165.17, 101.30, 160.89, 218.20, 360.95],
+          [100, 97.88, 59.35, 86.60, 115.41, 138.27], "RDG Internet Composite",
+          "Proxy note 2 specifies Class C only. Class A has its own share price and return."),
+        valuation: [["2024-12-31", 190.44, 8.03, edgar + "1652044/000130817925000511/goog_courtesy-pdf.pdf#page=52"],
+          ["2025-12-31", 313.80, 10.80, proxy.GOOG]],
+        valuationBasis: "Class C diluted earnings in note 12 differ from the consolidated EPS in the annual table."
+      } : {}),
       asOf: "2026-02-04", filed: "2026-02-05", filing: edgar + "1652044/000165204426000018/goog-20251231.htm",
       release: "https://s206.q4cdn.com/479360582/files/doc_financials/2025/q4/2025q4-alphabet-earnings-release.pdf",
       earlier: { filing: edgar + "1652044/000165204424000022/goog-20231231.htm", signed: "2024-01-30" },
@@ -509,6 +571,8 @@
       weights: { NVDA: 8.4, AAPL: 7.4, MSFT: 5.8, Alphabet: 5.5, AMZN: 3.7, AVGO: 2.5, META: 2.4, MU: 1.8, TSLA: 1.5, AMD: 1.5 },
       url: vanguard + "F0968.pdf" },
     { ...base, symbol: "VTI", name: "Vanguard Morningstar Total Stock Market ETF", benchmark: "Morningstar US Total Market Index",
+      checked: "2026-12-22",
+      nameChange: "https://corporate.vanguard.com/content/corporatesite/us/en/corp/who-we-are/pressroom/press-release-vanguard-to-update-names-of-us-equity-index-funds-tracking-morningstar-indexes-042926.html",
       segment: "US companies across market sizes", fee: 0.03, count: 3519, nav: 15.33, index: 15.33, assetsMillion: 689219,
       annualized: [[3, 22.32, 22.33], [5, 12.56, 12.56], [10, 14.70, 14.70]],
       ...market(vanguardBasis, 15.35, 22.34, 12.56, 14.70),
@@ -558,7 +622,24 @@
     { ...base, symbol: "QQQ", name: "Invesco QQQ ETF", exchange: "Nasdaq", geography: null, distributions: null, benchmark: "Nasdaq-100", segment: "large Nasdaq-listed non-financial companies", fee: 0.18, tech: 68, nav: 23.74, index: 24,
       annualized: [[3, 28.05, 28.31], [5, 16.33, 16.56], [10, 20.91, 21.16]],
       weights: { NVDA: 8.33, AAPL: 7.35, MSFT: 5.76, MU: 5.02, AMD: 4.17, AMZN: 4.07, META: 3.26, GOOGL: 3.05, GOOG: 2.85, TSLA: 2.82 },
-      url: "https://www.invesco.com/us-rest/contentdetail?contentId=841e411c-a1eb-4541-8cb8-0fa603abea81&dnsName=us", profile: "https://www.invesco.com/qqq-etf/en/about.html" }
+      url: "https://www.invesco.com/us-rest/contentdetail?contentId=841e411c-a1eb-4541-8cb8-0fa603abea81&dnsName=us", profile: "https://www.invesco.com/qqq-etf/en/about.html" },
+    { ...base, symbol: "IWM", name: "iShares Russell 2000 ETF", benchmark: "Russell 2000 Index",
+      segment: "small US companies", fee: 0.19, tech: 13.74, pe: 17.89, count: 1986, assetsMillion: 78041.73,
+      nav: 16.06, index: 16.20, calendar: [[2021, 14.62, 14.82], [2022, -20.48, -20.44], [2023, 16.80, 16.93], [2024, 11.35, 11.54], [2025, 12.69, 12.81]],
+      annualized: [[3, 17.59, 17.70], [5, 6.22, 6.33], [10, 9.75, 9.83]],
+      ...market(closeBasis, 16.02, 17.59, 6.21, 9.76), checked: "2026-12-22",
+      // Preserve issuer labels. No inferred ticker for a direct holding.
+      weights: { "Twist Bioscience": 0.43, "Moog Class A": 0.37, JFrog: 0.36, "10x Genomics Class A": 0.36,
+        "UMB Financial": 0.32, "Brightspring Health Services": 0.32, Glaukos: 0.32, Viasat: 0.30 },
+      holdingsNote: "Eight reported companies by name. The cash fund and HUT Corp line are excluded. No ticker mapping to direct positions.",
+      url: iShares + "iwm-ishares-russell-2000-etf-fund-fact-sheet-en-us.pdf" },
+    { ...base, symbol: "QQQM", name: "Invesco NASDAQ 100 ETF", exchange: "Nasdaq", geography: null, distributions: null,
+      checked: "2026-12-22", benchmark: "Nasdaq-100", segment: "large Nasdaq-listed non-financial companies",
+      fee: 0.15, nav: 23.79, index: 24, annualized: [[3, 28.11, 28.31], [5, 16.40, 16.56]],
+      marketBasis: "Bid/ask midpoint at 4 pm Eastern. Inception 13 October 2020. No ten-year fund return. Nasdaq-100 weighting and maintenance changed on 1 May 2026.",
+      marketAnnualized: { 1: 23.85, 3: 28.11, 5: 16.36 },
+      url: "https://www.invesco.com/us-rest/contentdetail?contentId=3bb2c37291215710VgnVCM1000006e36b50aRCRD&dnsName=us",
+      profile: "https://www.sec.gov/Archives/edgar/data/1378872/000119312526502851/d883237d497k.htm" }
   ];
   const bullion = {
     symbol: "GLD", name: "SPDR Gold Shares", exchange: "NYSE Arca", assetClass: "ETF", asOf: "2026-09-30",

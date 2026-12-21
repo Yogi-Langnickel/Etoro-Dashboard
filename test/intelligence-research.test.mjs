@@ -43,10 +43,17 @@ test("equity calculations preserve signed amounts, avoid spurious zeroes and use
 test("dated partial ETF holdings are fractional and link only to confirmed common stock issuers", () => {
   for (const fund of funds) {
     const info = describe({ symbol: fund.symbol, assetClass: "ETF", assetCurrency: "USD", exchangeName: fund.exchange });
+    if (fund.symbol === "QQQM") {
+      assert.equal(info.confirmed, true);
+      assert.equal(info.constituents, null);
+      assert.equal(info.constituentsDate, null);
+      continue;
+    }
     assert.equal(info.constituentsDate, "2026-09-30");
-    assert.equal(info.constituents.length, fund.weights.GOOG && fund.weights.GOOGL ? 9 : 10);
+    const count = fund.symbol === "IWM" ? 8 : 10;
+    assert.equal(info.constituents.length, fund.weights.GOOG && fund.weights.GOOGL ? 9 : count);
     assert.ok(info.constituents.reduce((sum, x) => sum + x.weight, 0) < 1);
-    assert.equal(Object.keys(fund.weights).length, 10);
+    assert.equal(Object.keys(fund.weights).length, count);
     assert.equal(info.constituents.filter(x => x.companyKey === "Alphabet").length,
       fund.weights.Alphabet || fund.weights.GOOG || fund.weights.GOOGL ? 1 : 0);
     assert.equal(new Set(info.constituents.map(x => x.companyKey)).size, info.constituents.length);
@@ -722,7 +729,7 @@ test("a dated corporate rename cannot override issuer, venue, share-class or wra
     assert.equal(result.companyKey, null);
   }
   for (const fund of funds) {
-    for (const symbol of Object.keys(fund.weights)) {
+    for (const symbol of Object.keys(fund.weights ?? {})) {
       const result = describe({ ...equity, symbol, displayName: "Unrelated leveraged Class B", cik: 7 });
       assert.ok(!result.confirmed);
       assert.equal(result.companyKey, null);

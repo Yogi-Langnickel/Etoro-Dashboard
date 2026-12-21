@@ -118,7 +118,7 @@
       }
       const missing = shared.series[0].filter(row => !finite(row[1])).length;
       root.append(note("Reinvested issuer indices rebased to 100 · " + shared.from + " to " + shared.to +
-        " · " + shared.series[0].length + " shared reporting dates. Observations include the issuer’s rounded S&P 500 comparison." +
+        " · " + shared.series[0].length + " shared reporting dates. Each issuer supplies its own rounded benchmark. Peer groups can differ." +
         (key === "commonAUD" ? " Missing FX dates affect " + missing + (missing === 1 ? " interval" : " intervals") + " from the base. " + history.fxStatus() : "")));
       if (missing === shared.series[0].length - 1) return;
     }
@@ -155,7 +155,7 @@
         const detail = node("details");
         detail.append(node("summary", "Observations"));
         for (const [end, value, benchmark] of list) detail.append(node("div", end + " · " + show(value, unit) +
-          (shared ? " · S&P 500 " + show(benchmark) : "")));
+          (shared ? " · " + cols[i].rec.performance.benchmark + " " + show(benchmark) : "")));
         const dates = node("small", null, "pi-chart-dates");
         dates.append(node("time", list[0][0]), " – ", node("time", list.at(-1)[0]));
         card.append(node("b", show(latest, unit)), graph, dates, detail);
@@ -232,7 +232,8 @@
     }
     if (cols.some(c => c.period)) {
       matrix(root, cols, "Issuer total return · distributions reinvested", [
-        ["Index endpoints", c => c.period], ["USD return", c => pct(c.issuer)], ["S&P 500 · USD", c => pct(c.benchmark)],
+        ["Index endpoints", c => c.period], ["USD return", c => pct(c.issuer)],
+        ["Issuer benchmark", c => c.rec?.performance?.benchmark], ["Benchmark · USD", c => pct(c.benchmark)],
         ["Historical AUD", c => pct(c.fx?.aud)], ["Currency change", c => pct(c.fx?.fx)],
         ["Interaction", c => show(c.fx?.interaction, " pp")],
         ["ECB dates", c => c.fx && c.fx.startDate + " – " + c.fx.endDate]
@@ -262,7 +263,12 @@
           "correlation " + show(pair.r) + " · " + pair.n + " common intervals · " + pair.dropped + " excluded" +
           (pair.from ? " · " + pair.from + " – " + pair.to : "") : "incompatible histories")));
       }
-    } else root.append(note("No linked daily risk series. Inspect History for identity checks and eligible periods."));
+    }
+    const samples = cols.map(c => globalThis.PortfolioMarket?.linked(c.row)).filter(Boolean);
+    if (samples.length) {
+      root.append(note("EODHD historical matches · " + samples.map(s => s.symbol).join(", ") + " through " +
+        samples[0].rows.at(-1).date + ". Open Compare daily histories above to choose public samples and return basis independently."));
+    } else if (!cols.some(c => c.series)) root.append(note("No daily series linked to these holdings. Public daily comparisons above are independent."));
     const detail = node("details", null, "research-brief");
     detail.append(node("summary", "Business, risks and sources"));
     const grid = node("div", null, "research-grid");

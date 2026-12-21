@@ -1,3 +1,4 @@
+import { createMarketHistory } from "./market-history.mjs";
 import { createFilingHistoryReader } from "./filing-history.mjs";
 import { createFxHistory } from "./fx-history.mjs";
 import { createEcbReferenceAdapter } from "./ecb-fx.mjs";
@@ -57,6 +58,7 @@ export { createReadOnlyProviderCache } from "./provider-read-cache.mjs";
 
 const STATIC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 const DEFAULT_PORT = 4173;
+const marketHistory = createMarketHistory();
 const publicFxReference = createEcbReferenceAdapter();
 const publicFxHistory = createFxHistory();
 const publicFilingHistory = createFilingHistoryReader({ persist: true });
@@ -67,6 +69,9 @@ const publicUniverse = createPublicUniverseReader();
 export const INTERNAL_API_ROUTES = Object.freeze([
   "/api/health",
   "/api/fx/reference",
+  "/api/research/market-history",
+  "/api/research/market-history/resume",
+  "/api/research/market-history/refresh",
   "/api/research/fx-history",
   "/api/research/filing-history",
   "/api/research/crypto-history",
@@ -165,6 +170,9 @@ const STATIC_FILES = new Map([
   ["/intelligence-research.css", "intelligence-research.css"],
   ["/intelligence-simulator.js", "intelligence-simulator.js"],
   ["/intelligence-simulator.css", "intelligence-simulator.css"],
+  ["/intelligence-market.js", "intelligence-market.js"],
+  ["/intelligence-market.css", "intelligence-market.css"],
+  ["/intelligence-quant.js", "intelligence-quant.js"],
   ["/intelligence-history.js", "intelligence-history.js"],
   ["/intelligence-history.css", "intelligence-history.css"],
 ]);
@@ -623,7 +631,11 @@ async function handleApiRoute(pathname, response, options) {
     return;
   }
 
+  const readMarket = options.fetchMarketHistory ?? marketHistory;
   const source = {
+    "/api/research/market-history": ["MARKET", readMarket],
+    "/api/research/market-history/resume": ["MARKET", () => readMarket("resume")],
+    "/api/research/market-history/refresh": ["MARKET", () => readMarket("refresh")],
     "/api/research/fx-history": ["FX_HISTORY", options.fetchFxHistory ?? publicFxHistory],
     "/api/research/filing-history": ["FILING_HISTORY", options.fetchFilingHistory ?? publicFilingHistory],
     "/api/research/annual-facts": ["FACTS", options.fetchAnnualFacts ?? publicAnnualFacts],
@@ -899,6 +911,20 @@ export function createRequestHandler(options = {}) {
     const pathname = url.pathname;
 
     if (pathname.startsWith("/api/")) {
+      if (pathname === "/api/research/market-history/resume" || pathname === "/api/research/market-history/refresh") {
+        if (request.method !== "POST") {
+          sendJson(response, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED" } });
+          return;
+        }
+        // Explicit same-origin gesture only. Never accept symbols, profiles,
+        // local paths, provider URLs or credentials from the caller.
+        if (!getRequestHeader(request, "origin") || getRequestHeader(request, "x-market-request") !== "1") {
+          sendJson(response, 403, { ok: false, error: { code: "MARKET_REQUEST_FORBIDDEN" } });
+          return;
+        }
+        await handleApiRoute(pathname, response, { ...options, request, searchParams: url.searchParams });
+        return;
+      }
       if (pathname === "/api/etoro/bot/operations") {
         if (!["GET", "POST"].includes(request.method)) { sendJson(response, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED", message: "Offline operations support GET and POST only." } }); return; }
         await handleApiRoute(pathname, response, { ...options, sessionEvents, moneyMakerAdapter, providerCache, request });

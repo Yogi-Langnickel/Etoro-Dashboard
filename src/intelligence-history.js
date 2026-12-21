@@ -171,6 +171,7 @@
   let confirmedTokens = new WeakSet();
   let cryptoSeries = [], retained = [], local = [], matches = new WeakMap(), generation = 0, active = null, notice = "";
   function reset() {
+    globalThis.PortfolioMarket?.reset();
     generation++;
     fxRequest?.abort();
     fxRequest = null;
@@ -872,19 +873,21 @@
   function render(root, ctx) {
     const panel = node("section", undefined, "pi-history");
     root.replaceChildren(panel);
+    globalThis.PortfolioMarket?.mount(root, "history", ctx.view, ctx.row);
     const row = ctx.row;
     panel.append(node("h3", row ? row.symbol + " · instrument history" : "Public instrument histories"));
     const published = node("div"), riskHistory = node("div");
     let previous, refreshPublished;
     function recheck() {
       if (!row) return;
+      const stock = globalThis.PortfolioMarket?.linked(row);
       const match = linked(row);
       const report = globalThis.PortfolioResearch?.resolve?.(row);
       const candidate = local.find(s => s.symbol === row.symbol);
       const confirmable = compatible(row, candidate);
       const native = nativeToken(row);
       const available = native && cryptoSeries.some(s => s.symbol === row.symbol);
-      if (previous && previous.report === report && previous.match === match && previous.candidate === candidate &&
+      if (previous && previous.stock === stock && previous.report === report && previous.match === match && previous.candidate === candidate &&
           previous.confirmable === confirmable && previous.native === native && previous.available === available && previous.fxNotice === fxNotice) return;
       // Keep the user's date and basis controls mounted across FX reads.
       // A different identity or late conflict must retract the old report.
@@ -898,14 +901,16 @@
         }
       } else if (previous?.fxNotice !== fxNotice) refreshPublished?.();
       if (previous) riskHistory.replaceChildren();
-      previous = { report, match, candidate, confirmable, native, available, fxNotice };
+      previous = { stock, report, match, candidate, confirmable, native, available, fxNotice };
+      if (stock) riskHistory.append(note("EODHD · " + stock.symbol + " historical sample through " + stock.rows.at(-1).date +
+        ". Use Historical investment above for drawdown and volatility."));
       if (match) {
         riskHistory.append(note((match.records ? "Coin Metrics · confirmed identity" : "Local assertion · " + match.source) +
           " · " + match.currency + " · " + match.basis + " · " + match.receivedAt));
         diagnostics(riskHistory, match);
         observations(riskHistory, match);
       } else {
-        riskHistory.append(note("No compatible linked risk history. Volatility, drawdown and correlations are unavailable for this holding."));
+        if (!stock) riskHistory.append(note("No linked daily history. Check Coverage for historical stock samples or load the applicable series below."));
         if (confirmable) {
           riskHistory.append(button("Confirm same equity or ETF listing · " + row.symbol + " · " + candidate.exchange + " · " + candidate.currency,
             () => {
@@ -1010,5 +1015,5 @@
     comparisons(panel, list);
   }
 
-  globalThis.PortfolioHistory = Object.freeze({ render, describe, fxControl, fxStatus, issuerPanel, fundPanel, fundPerformance, audPerformance, audTrailing, attribution, comparison: linked, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
+  globalThis.PortfolioHistory = Object.freeze({ render, describe, fxControl, fxStatus, rateAt, issuerPanel, fundPanel, fundPerformance, audPerformance, audTrailing, attribution, comparison: linked, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
 })();

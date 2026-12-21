@@ -48,11 +48,11 @@
   function archiveLabel(item) {
     return "Archive tags · " + item.period + (item.issuerOnly ? " · issuer only" : "") + (item.retained ? " · retained" : "");
   }
-  function records(ctx) {
+  function records(ctx, { includeStocks = true } = {}) {
     return ctx.view.instruments.map((row) => {
       const evidence = ctx.describe(row);
       const archive = globalThis.PortfolioResearch?.archive?.(row);
-      const history = globalThis.PortfolioHistory?.describe(row) ?? {};
+      const history = (includeStocks && globalThis.PortfolioMarket?.describe(row)) || globalThis.PortfolioHistory?.describe(row) || {};
       const value = globalThis.PortfolioSimulator?.marketValue(ctx.view, row) ?? null;
       return {
         row, evidence, archive, date: evidence.asOf ?? archive?.period ?? null, history, value, allocation: share(value, ctx.equity),
@@ -261,6 +261,7 @@
       list.append(pair);
     }
     detail.append(element("summary", "Metrics"), list);
+    if (history.provider === "EODHD") detail.append(note("EODHD historical USD sample · gross ex-date reinvestment. Momentum spans 20 sessions. Daily log volatility and current drawdown use the full sample."));
     if (evidence.metric && evidence.summary) detail.append(note(evidence.summary));
     if (evidence.event) detail.append(note(evidence.event));
     return detail;
@@ -365,7 +366,7 @@
         if (evidence.metric) research.append(element("span", evidence.metric));
         else if (evidence.asOf && evidence.summary) research.append(element("span", evidence.summary));
         if (archive && evidence.asOf) research.append(element("span", archiveLabel(archive)));
-        if (history.asOf) research.append(element("span", "History to " + history.asOf));
+        if (history.asOf) research.append(element("span", (history.provider === "EODHD" ? "EODHD sample to " : "History to ") + history.asOf));
         const actions = element("div", undefined, "pi-links");
         actions.append(button("Research", () => open("research", row), `Research ${name}`),
           button("Simulate", () => open("simulator", row), `Simulate ${name}`),
@@ -443,7 +444,7 @@
     detail.append(element("summary", "Coverage by market, source, reporting depth and metric"),
       note("Table shares use all covered market value. Categories overlap. Dated research includes issuer-only associations, which cannot establish a security match. Age uses the primary evidence date where available, otherwise the archive fiscal end. Dates use UTC. A retained source may be stale even with a recent evidence date."),
       note("Combined depth requires revenue and net profit observations for each of the latest consecutive fiscal years in one public source. Raw tags can be partial. Scope and revisions can differ. These counts do not establish comparability. The separate annual card also includes local files and excludes the archive. Metrics include secondary facts at the anchor date."),
-      note("The largest 20 are valued rows in descending order, with snapshot order breaking ties. Research qualifies with five years of paired observations or a dated primary thesis with a risk and a test. Public risk history requires at least 20 linked daily returns."),
+      note("The largest 20 are valued rows in descending order, with snapshot order breaking ties. Research qualifies with five years of paired observations or a dated primary thesis with a risk and a test. Coin Metrics risk history requires at least 20 linked daily returns. Historical stock samples are counted separately."),
       groups);
     const tokens = button("", () => {
       find.value = "";
@@ -465,7 +466,20 @@
     gaps.className += " pi-token-filter";
     const priorities = element("div", undefined, "pi-presets");
     priorities.append(gaps, tokens);
-    root.append(heading, cards, providers, priorities, summary, detail);
+    root.append(heading, cards, providers);
+    let rows, total;
+    globalThis.PortfolioMarket?.mount(root, "coverage", ctx.view, null, {
+      update: () => { if (rows) renderList(); },
+      filter: value => {
+        find.value = "";
+        status.value = value;
+        asset.selectedIndex = 0;
+        renderList();
+        status.focus();
+        controls.scrollIntoView({ block: "start" });
+      }
+    });
+    root.append(priorities, summary, detail);
 
     const controls = element("div", undefined, "pi-controls pi-audit-controls");
     const find = element("input");
@@ -482,7 +496,8 @@
       "5+ FY revenue and net": i => annualDepth(i, 5),
       "Archive differences": i => globalThis.PortfolioResearch.archiveDifferences(i.archive, i.rec).length > 0,
       "Largest 20 gaps": i => i.topGap,
-      "No risk history": item => !number(item.history.volatility),
+      "No risk history": item => !number(item.history.volatility) && !globalThis.PortfolioMarket?.linked(item.row),
+      "Historical stock matches": item => Boolean(globalThis.PortfolioMarket?.linked(item.row)),
       "Confirm token": item => item.history.confirmable, "Secondary facts": item => item.info.secondary
     };
     const status = dropdown(Object.keys(filters)), asset = dropdown([]);
@@ -493,7 +508,6 @@
     const list = element("div", undefined, "pi-audit");
     const body = table(list, "Research by holding", ["Holding", "Covered share", "Evidence", "Annual data", "Risk history", "Explore"]);
     root.append(controls, count, list);
-    let rows, total;
     function renderList() {
       const query = find.value.trim().toLowerCase();
       Object.assign(state, { query: find.value, status: status.value, asset: asset.value });
@@ -519,8 +533,10 @@
           (archive.issuerOnly ? " · issuer only" : "") + (archive.retained ? " · retained" : "") +
           (info.date ? " · " + archive.period : "") + (archiveReview ? " · needs review" : ""), archiveReview ? "pi-caution" : ""));
         if (info.performanceYears) years.append(element("span", info.performanceYears + "y issuer return"));
-        const prices = element("div", history.asOf ? history.provider + " · " + history.asOf : history.confirmable ? "Confirm token in History" : "No linked series");
-        if (history.asOf) prices.append(element("span", counted(history.count, "return") + " · " + counted(history.gaps, "gap")));
+        const stock = globalThis.PortfolioMarket?.linked(row);
+        const prices = element("div", stock ? "EODHD · " + stock.rows.at(-1).date : history.asOf ? history.provider + " · " + history.asOf : history.confirmable ? "Confirm token in History" : "No linked series");
+        if (stock) prices.append(element("span", "Historical sample · " + counted(stock.rows.length, "session")));
+        else if (history.asOf) prices.append(element("span", counted(history.count, "return") + " · " + counted(history.gaps, "gap")));
         const actions = element("div", undefined, "pi-links");
         actions.append(button("Research", () => open("research", row), "Research " + name),
           button("History", () => open("history", row), "History " + name));
@@ -543,7 +559,9 @@
     const refresh = () => {
       updateButtons();
       const cutoff = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
-      rows = records(ctx).map(item => {
+      // Market reads and clears refresh only the list. Resolve stock links there
+      // so the cached fallback never retains a withdrawn edition.
+      rows = records(ctx, { includeStocks: false }).map(item => {
         const info = globalThis.PortfolioResearch.coverage(item.row);
         const archiveReview = !!item.archive && (item.archive.retained || item.archive.period < cutoff);
         const rec = globalThis.PortfolioResearch.resolve(item.row);
@@ -568,7 +586,7 @@
         ". Missing values count as rows only. Public refresh sends no holdings. A cold annual archive download is about 59 MB.";
       cards.replaceChildren();
       for (const [name, predicate] of [["Dated incl. partial tags", dated], ["Annual revenue + net · excl. archive", financials],
-        ["Public risk history", prices], ["ETF constituents · partial", funds]]) {
+        ["Coin Metrics · risk history", prices], ["ETF constituents · partial", funds]]) {
         const result = coverageStats(rows, predicate);
         const card = element("div");
         card.append(element("span", name), element("strong", percent(result.share)));
@@ -765,9 +783,17 @@
         position.value += value;
       } else inputs.set(symbol, { symbol, value, series });
     }
-    if (inputs.size < 2) return null;
+    return componentRisk(inputs, total, dates, included, receivedAt);
+  }
+
+  // Callers independently validate a complete shared session vector, same
+  // currency, compatible return convention and one common denominator.
+  function componentRisk(inputs, total, dates, included, receivedAt) {
+    const count = dates.length - 1;
+    if (inputs.size < 2 || count < 90 || !number(total) || total <= 0) return null;
     const assets = [];
     for (const { symbol, value, series } of inputs.values()) {
+      if (!number(value) || value <= 0 || value > total) return null;
       const prices = series.prices.slice(-count - 1);
       if (prices.length !== count + 1 || !prices.every(v => number(v) && v > 0)) return null;
       const returns = prices.slice(1).map((v, i) => 10000 * (v / prices[i] - 1));
@@ -809,8 +835,10 @@
       const result = ["current", "partial", "expired"].includes(status) && view.accountCurrency === "USD" &&
         view.currency === "USD" && tokenRisk(inputs);
       const focused = panel.contains(document.activeElement);
-      const wasOpen = panel.querySelector("details")?.open;
+      const wasOpen = panel.querySelector(".token-exclusions")?.open;
+      const eventOpen = panel.querySelector(".token-events")?.open;
       const onDetails = focused && document.activeElement.tagName === "SUMMARY";
+      const onEvent = focused && document.activeElement.closest(".token-events");
       box.hidden = !result;
       panel.replaceChildren();
       if (!result) {
@@ -830,11 +858,32 @@
           receivedAt.slice(0, 10) + ". USD risk only. Display currency affects amounts only."),
         element("strong", "Linked component · " + bp(sigma) + " bp daily volatility"),
         note("Weighted standalone sum " + bp(standalone) + " bp · diversification reduction " + bp(benefit) + " bp."));
-      const body = table(panel, "Linked crypto risk contributions", ["Token", "Covered weight", "Daily vol · bp", "Covariance · bp²", "Marginal · bp", "Contribution · bp"]);
+      const body = table(panel, "Linked crypto risk contributions", ["Token", "Covered weight", "Daily vol · bp", "Covariance · bp²", "Marginal · bp", "Contribution · bp", "Share of linked risk"]);
       for (const asset of components) addRow(body, [asset.symbol, bp(asset.weight * 100) + "%", bp(asset.deviation),
-        bp(asset.covariance), bp(asset.marginal), bp(asset.contribution)]);
+        bp(asset.covariance), bp(asset.marginal), bp(asset.contribution), percent(100 * asset.contribution / sigma)]);
+      if (globalThis.PortfolioQuant) {
+        panel.append(note("Annualised linked component " + bp(sigma * Math.sqrt(365)) + " bp · √365 scaling. Contribution shares use linked volatility only."));
+        const events = element("details", undefined, "token-events");
+        events.open = Boolean(eventOpen);
+        events.append(element("summary", "Historical stress · confirmed crypto only"),
+          note("Hypothetical buy and hold from the start of each event. Weights use today’s snapshot and the same covered long denominator. Figures are percentage points of that original value, not portfolio losses. No rebalancing, fees, tax or FX. Current survivors only. No 2008 history."));
+        for (const [name, start, end] of globalThis.PortfolioQuant.events) {
+          const event = globalThis.PortfolioQuant.eventImpact(inputs, total, start, end);
+          events.append(element("h4", name + " · " + start + " to " + end));
+          if (!event) {
+            events.append(note("Requires uninterrupted Coin Metrics PriceUSD for every linked asset."));
+            continue;
+          }
+          events.append(note(event.days + " daily USD returns · " + included + " linked, " + (rows.length - included) +
+            " excluded · " + money(covered) + " of " + money(total) + " (" + percent(share(covered, total)) + ")."),
+            note("Lowest change from start " + bp(event.trough * 100) + " pp on " + event.date + " · ending change " +
+              bp(event.endImpact * 100) + " pp. Contributions at low · " + event.contributions.map(([symbol, value]) =>
+                symbol + " " + bp(value * 100) + " pp").join(" · ")));
+        }
+        panel.append(events);
+      }
       if (rows.length > included) {
-        const excluded = element("details");
+        const excluded = element("details", undefined, "token-exclusions");
         excluded.open = Boolean(wasOpen);
         excluded.append(element("summary", "Excluded holdings"));
         for (const [reason, select] of [
@@ -846,7 +895,7 @@
         }
         panel.append(excluded);
       }
-      if (focused) panel.querySelector(onDetails ? "summary" : ".pi-scroll")?.focus({ preventScroll: true });
+      if (focused) panel.querySelector(onEvent ? ".token-events summary" : onDetails ? ".token-exclusions summary" : ".pi-scroll")?.focus({ preventScroll: true });
       panel.append(note("1 bp = 0.01%. Weights divide by all covered long value, with no rescaling. Simple daily price returns use a common sample (n − 1). Covariance is with the weighted linked change. Divide by its volatility for the marginal effect per unit weight. Multiplying by weight gives the signed contribution. Contributions sum to the linked volatility before rounding. History uses log returns separately."));
     };
   }
@@ -874,6 +923,8 @@
       }
       root.append(cards, note("Based on " + counted(metrics.count, "covered group") + " only. HHI sums squared shares of covered long value. Its reciprocal is the equivalent number of equally weighted positions. No look-through or correlation adjustment."));
     }
+    const refreshMarkets = globalThis.PortfolioMarket?.risk(root, ctx, componentRisk);
+    refreshMarkets?.(current.state);
     const refreshTokens = tokenDisclosure(root, ctx);
     refreshTokens(rows);
     root.append(grid);
@@ -914,6 +965,7 @@
       if (reason === "clock" && day === next) return;
       day = next;
       const latest = records(ctx);
+      refreshMarkets?.(current.state);
       refreshTokens(latest);
       // An annual release can revoke a previously confirmed issuer or venue.
       // Keep stress assumptions and focus by class, even when the groups change.
@@ -997,6 +1049,7 @@
   const holding = () => get("intelligence-holding");
   const content = () => get("intelligence-content");
   function reset() {
+    globalThis.PortfolioMarket?.detach();
     globalThis.PortfolioResearch?.reset();
     globalThis.PortfolioHistory?.reset();
     current = null;
@@ -1045,6 +1098,7 @@
       describe: (row) => globalThis.PortfolioResearch?.describe(row) ?? { assetClass: row.assetClass },
       refresh: (reason) => {
         if (current?.view !== view) return;
+        if (reason === "fx" || reason === "filings") globalThis.PortfolioMarket?.refresh();
         // Filings may change matches on any visible page. Never reset scenario inputs.
         if (page === "compare" || (page === "risk" && reason === "history") || reason === "filings" || page === "overview" || page === "coverage") refreshEvidence?.();
         else if (reason === "fx") {
@@ -1068,6 +1122,9 @@
   function renderPage() {
     const root = content();
     const { view } = current;
+    globalThis.PortfolioMarket?.detach(() => {
+      if (["history", "compare", "overview"].includes(page)) refreshEvidence?.("market");
+    });
     ready = true;
     refreshEvidence = null;
     root.replaceChildren();
@@ -1077,6 +1134,7 @@
     }
     get("intelligence-picker").hidden = !selected || ["overview", "coverage", "risk", "compare"].includes(page);
     if (page === "compare") {
+      globalThis.PortfolioMarket?.mount(root, "compare", view);
       refreshEvidence = globalThis.PortfolioCompare.render(root, view?.instruments ?? [], selected, filters.comparison ??= {}, open);
       return;
     }
@@ -1095,6 +1153,7 @@
           describe: (row) => globalThis.PortfolioResearch?.describe(row) ?? {},
           refresh: reason => {
             if (current?.view !== snapshot.view) return;
+            if (reason === "fx") globalThis.PortfolioMarket?.refresh();
             if (page === "history") refreshEvidence?.(reason);
             else if (reason === "fx" && ["compare", "research"].includes(page)) refreshEvidence?.();
           },
@@ -1164,5 +1223,5 @@
       if (item) open(["overview", "coverage", "risk", "compare"].includes(page) ? "research" : page, item);
     });
   }
-  globalThis.PortfolioIntelligence = Object.freeze({ sync, reset, open, display, breakdown, share, stress, lookThrough, compare, concentration, tokenRisk, coverageStats, annualDepth, priorityCoverage });
+  globalThis.PortfolioIntelligence = Object.freeze({ sync, reset, open, display, breakdown, share, stress, lookThrough, compare, concentration, tokenRisk, componentRisk, coverageStats, annualDepth, priorityCoverage });
 })();

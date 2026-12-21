@@ -35,10 +35,16 @@ test("bundled annual reports retain the issuer, source vintage, units and consec
 
 test("issuer comparisons are distinct from daily quotes and require exact listing identity", () => {
   const profiles = issuers.filter(rec => rec.performance);
-  assert.ok(profiles.length >= 11);
+  assert.equal(profiles.length, 19);
+  const peers = { ANET: "NYSE Composite", GOOG: "RDG Internet Composite", META: "Meta compensation peers",
+    NFLX: "RDG Internet Composite", PLTR: "S&P 500 Information Technology", TSLA: "SIC 3711 motor vehicles" };
   for (const rec of profiles) {
     const { rows, benchmark } = rec.performance;
-    assert.equal(benchmark, "S&P 500");
+    assert.equal(benchmark, peers[rec.symbol] ?? "S&P 500");
+    if (peers[rec.symbol]) {
+      assert.ok(rec.performance.filing.startsWith("https://www.sec.gov/Archives/edgar/data/" + rec.cik + "/"));
+      assert.deepEqual(rows.map(r => r[0]), [2020, 2021, 2022, 2023, 2024, 2025].map(y => y + "-12-31"));
+    }
     assert.equal(rows.length, 6);
     assert.deepEqual(rows[0].slice(1), [100, 100]);
     assert.equal(coverage(listing(rec)).performanceYears, 5);
@@ -67,21 +73,21 @@ test("Microsoft uses fiscal dates and Amazon uses the last trading day and its r
 
 test("fund NAV returns retain the issuer's calendar and overlapping annualised horizons separately", () => {
   const calendar = funds.filter(rec => rec.calendar);
-  assert.deepEqual(calendar.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "SOXX", "IWF", "IYW"]);
+  assert.deepEqual(calendar.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "SOXX", "IWF", "IYW", "IWM"]);
   for (const rec of calendar) {
     assert.deepEqual(rec.calendar.map(row => row[0]), [2021, 2022, 2023, 2024, 2025]);
     assert.equal(new URL(rec.url).hostname, "www.ishares.com");
     assert.ok(rec.calendar[1][1] < 0);
   }
   const multi = funds.filter(rec => rec.annualized);
-  assert.deepEqual(multi.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "SPY", "VOO", "VTI", "VGT", "XLK", "SOXX", "IWF", "IYW", "QQQ"]);
+  assert.deepEqual(multi.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "SPY", "VOO", "VTI", "VGT", "XLK", "SOXX", "IWF", "IYW", "QQQ", "IWM", "QQQM"]);
   for (const rec of multi) {
     assert.equal(rec.asOf, "2026-09-30");
-    assert.deepEqual(rec.annualized.map(row => row[0]), [3, 5, 10]);
+    assert.deepEqual(rec.annualized.map(row => row[0]), rec.symbol === "QQQM" ? [3, 5] : [3, 5, 10]);
     assert.ok([...rec.annualized, ...rec.calendar ?? []].every(row => row.length === 3 && row.every(Number.isFinite)));
     assert.equal(rec.performance, undefined);
     if (rec.symbol !== "QQQ") {
-      assert.deepEqual(Object.keys(rec.marketAnnualized), ["1", "3", "5", "10"]);
+      assert.deepEqual(Object.keys(rec.marketAnnualized), rec.symbol === "QQQM" ? ["1", "3", "5"] : ["1", "3", "5", "10"]);
       assert.ok(rec.marketBasis.includes("midpoint"));
     }
     if (rec.highlights) {

@@ -43,6 +43,38 @@ test("comparison retains supported issuer trends and excludes partial, raw and s
   assert.deepEqual(financials(null), {});
 });
 
+test("proxy returns keep each peer series and exclude other share classes and unavailable fund spans", () => {
+  const report = symbol => releases.find(rec => rec.symbol === symbol);
+  const { commonSeries } = globalThis.PortfolioCompare;
+  const result = commonSeries(["ANET", "NFLX", "PLTR", "GOOG", "TSLA"].map(symbol => ({ rec: report(symbol) })));
+  assert.deepEqual(result.series.map(series => series.at(-1).map(x => typeof x === "number" ? +x.toFixed(2) : x)), [
+    ["2025-12-31", 721, 163], ["2025-12-31", 173.4, 138.27], ["2025-12-31", 754.78, 258.38],
+    ["2025-12-31", 360.95, 138.27], ["2025-12-31", 191, 233]
+  ]);
+  assert.equal(commonSeries([{ rec: report("GOOGL") }, { rec: report("GOOG") }]), null);
+  assert.equal(report("GOOGL").valuation, undefined);
+  const smaller = PortfolioSources.funds.find(fund => fund.symbol === "QQQM");
+  assert.equal(PortfolioHistory.fundPerformance(smaller, 10), null);
+  assert.equal(PortfolioHistory.fundPerformance(smaller, 10, "market"), null);
+  assert.ok(Math.abs(PortfolioHistory.fundPerformance(smaller, 5).asset - ((1.164 ** 5 - 1) * 100)) < 1e-10);
+});
+
+test("retrospective multiples use class-specific EPS and compatible split basis with post-period filings", () => {
+  const closes = { ANET: [110.53, 131.03], GOOG: [190.44, 313.80], META: [585.51, 660.09],
+    NFLX: [89.132, 93.76], PLTR: [75.63, 177.75], TSLA: [403.84, 449.72] };
+  for (const [symbol, prices] of Object.entries(closes)) {
+    const rec = releases.find(r => r.symbol === symbol);
+    for (const [i, [date, multiple]] of points({ rec }, "pe").entries()) {
+      const period = rec.history.at(i - 2);
+      assert.equal(date, period.end);
+      assert.ok((period.filed ?? period.signed) > date);
+      assert.ok(rec.valuation[i][3].startsWith("https://www.sec.gov/Archives/edgar/data/" + rec.cik + "/"));
+      const eps = symbol === "GOOG" ? [8.03, 10.8][i] : period.amounts.eps;
+      assert.ok(Math.abs(multiple * eps - prices[i]) < 1e-10);
+    }
+  }
+});
+
 test("published indices remain separate from historical P/E and raw filing tags", () => {
   const rec = { performance: { rows: [["2020-12", 100, 100], ["2021-12", 110, 115]] },
     valuation: [["2021-01-01", 10, 1], ["2022-01-01", 20, -1], ["2023-01-01", 15, 0], ["2024-01-01", "10", 5]] };

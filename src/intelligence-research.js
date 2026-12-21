@@ -533,9 +533,11 @@
       output.summary = rec.summary;
     } else if (rec.assetClass === "ETF") {
       output.metric = "Expense ratio " + rec.fee + "%";
+      if (!rec.weights) return { ...output, summary: rec.benchmark + " · constituent weights unavailable" };
       output.constituents = constituents(rec);
       output.constituentsDate = rec.asOf;
-      output.summary = rec.benchmark + " · top ten positions " + pct(Object.values(rec.weights).reduce((a, b) => a + b, 0));
+      output.summary = rec.benchmark + (rec.holdingsNote ? " · selected positions " : " · top ten positions ") +
+        pct(Object.values(rec.weights).reduce((a, b) => a + b, 0));
     } else {
       output.metric = "Q3 2026 trust flow USD " + number(rec.flows[2] / 1e9) + "bn";
       output.summary = rec.trust + " returned to net creations in Q3, below the prior year’s quarter.";
@@ -710,7 +712,7 @@
     const total = values => pct(change(values.at(-1), values[0]));
     const panel = element("details");
     panel.append(element("summary", (rows.length - 1) + " years · issuer total return " + total(growth) + " · " + benchmark + " " + total(index)));
-    table(panel, "Issuer performance graph · USD 100 invested with dividends reinvested · annual report",
+    table(panel, "Issuer total return · USD 100 invested with dividends reinvested",
       ["Period", rec.name, benchmark], rows.map(([date, stock, reference]) => [date, number(stock), number(reference)]));
     if (rec.performance.basis) panel.append(note(rec.performance.basis));
     panel.append(note("Compound growth per annual interval • stock " + pct(compound(growth)) + " • " + benchmark + " " + pct(compound(index)) +
@@ -740,6 +742,14 @@
     if (derived) performance(root, rec, before, now);
     stockPerformance(root, rec);
     if (rec.result) root.append(element("p", rec.result));
+    if (rec.priorComparative) {
+      const bridge = element("details");
+      bridge.append(element("summary", "2023 operating profit · unresolved filing difference"),
+        note("USD millions. Both the 2023 and 2024 filings show gross profit 3,630.281 less operating expenses 1,373.032 = 2,257.249. Rounding that result to one decimal gives 2,257.2."),
+        note("The 2025 comparative shows 3,630.3 less 1,373.0 = 2,257.3. Subtracting separately rounded amounts reproduces the later figure. The issuer’s reason for the difference remains unverified. Neither figure has been adjusted."));
+      link(bridge, "2024 10-K · comparative income statement", rec.priorComparative);
+      root.append(bridge);
+    }
     if (rec.guidance) root.append(note(rec.guidance));
     if (rec.event) root.append(note(rec.event.date + " · " + rec.event.label + (rec.event.date < today() ? " · Scheduled date passed. " : " · Scheduled. ") + rec.event.detail));
     const rows = [
@@ -776,9 +786,12 @@
       }));
     if (rec.valuation) {
       const [first, last] = rec.valuation;
-      table(root, "Historical valuation · two fiscal year ends", ["Last trading day", "USD close", "FY diluted EPS · USD", "P/E"],
-        rec.valuation.map(([date, price, eps]) => [date, number(price), number(eps), number(ratio(price, eps)) + "×"]));
-      root.append(note("Close changed " + pct(change(last[1], first[1])) + " and annual EPS changed " + pct(change(last[2], first[2])) +
+      table(root, "Historical valuation · two fiscal year ends", ["Last trading day", "USD close", "FY diluted EPS · USD", "P/E", "Earnings yield"],
+        rec.valuation.map(([date, price, eps]) => [date, number(price, 3), number(eps),
+          number(ratio(price, eps)) + "×", pct(100 * eps / price)]));
+      if (rec.valuationBasis) root.append(note(rec.valuationBasis));
+      root.append(note("Close changed " + pct(change(last[1], first[1])) + ", annual EPS changed " + pct(change(last[2], first[2])) +
+        " and P/E changed " + pct(change(last[1] / last[2], first[1] / first[2])) +
         ". Retrospective P/E = fiscal close divided by same-year diluted GAAP earnings published later. Two observations cannot establish a typical multiple or a valuation signal."));
       if (rec.insider) root.append(element("p", rec.insider), note("One Form 4 sample, excluding other transaction codes. No inference about motive, net insider activity or later amendments."));
     }
@@ -798,7 +811,7 @@
     }
     if (rec.symbol === "NVDA") root.append(note("NVIDIA’s investment outflow includes intangible purchases. Its proxy differs from a pure equipment basis."));
     if (rec.symbol === "AAPL") root.append(note("Apple’s dividend outflow includes dividend equivalents."));
-    if (rec.valuation) {
+    if (equities.includes(rec)) {
       const details = element("details");
       details.append(element("summary", "Compare reported technology results"));
       table(details, "Business context only · fiscal years and product mixes differ",
@@ -818,6 +831,7 @@
       return;
     }
     root.append(element("p", "Tracks " + rec.benchmark + " • " + rec.segment + ". Annual expense ratio " + rec.fee + "%. Distributions • " + (rec.distributions ?? "frequency unverified") + "."));
+    if (rec.nameChange) root.append(note("Vanguard added Morningstar to the fund name on 29 July 2026 following the CRSP index rebranding. The investment objective was unchanged."));
     table(root, "Issuer disclosure · " + rec.asOf, ["Fund measure", "Reported or calculated"], [
       ["Holdings / stocks", number(rec.count)], ["Technology weight", pct(rec.tech)],
       ...(rec.assetsMillion ? [["ETF net assets · USD m", number(rec.assetsMillion)]] : []),
@@ -852,7 +866,12 @@
       root.append(panel);
     }
     if (rec.pe) root.append(note("iShares uses trailing 12-month earnings, excludes losses and extraordinary items and caps multiples at 60. No valuation percentile from one observation."));
-    table(root, "Ten largest disclosed positions · partial coverage", ["Company / class", "Fund weight"],
+    if (!rec.weights) {
+      root.append(note("No constituent weights in this source. Funds tracking the same index can have different holdings."));
+      return;
+    }
+    if (rec.holdingsNote) root.append(note(rec.holdingsNote));
+    table(root, rec.holdingsNote ? "Selected positions · partial coverage" : "Ten largest disclosed positions · partial coverage", ["Company / class", "Fund weight"],
       Object.entries(rec.weights).map(([symbol, weight]) => [symbol, pct(weight)]));
     if (rec.weights.Alphabet || (rec.weights.GOOGL && rec.weights.GOOG)) root.append(note(rec.weights.Alphabet ? "Alphabet is disclosed as one company." :
       "Overlap combines Alphabet class A (GOOGL) and class C (GOOG) into " + pct((rec.weights.GOOGL + rec.weights.GOOG)) + " at company level."));
@@ -902,7 +921,9 @@
       }
       if (rec.symbol === "TSLA" && rec.cik === 1318605) link(panel,
         "Tesla Motors became Tesla · 1 Feb 2017", "https://www.sec.gov/Archives/edgar/data/1318605/000156459017000802/tsla-8k_20170201.htm");
-      if (rec.performance) link(panel, "Shareholder return graph · annual report", rec.performance.filing ?? rec.filing);
+      if (rec.performance) link(panel, "Shareholder returns · issuer filing", rec.performance.filing ?? rec.filing);
+      if (rec.venueSource) link(panel, "Class A venue transfer · 2024 10-K", rec.venueSource);
+      if (rec.symbolSource) link(panel, "Ticker change · FB to META · 9 June 2022", rec.symbolSource);
       if (rec.sic) {
         const stem = rec.filing.split("/").at(-2);
         const index = stem.slice(0, 10) + "-" + stem.slice(10, 12) + "-" + stem.slice(12);
@@ -915,7 +936,8 @@
     }
     if (rec.assetClass === "ETF") {
       link(panel, "Issuer fund disclosure · " + rec.asOf + " · URL may roll forward", rec.url);
-      if (rec.profile) link(panel, "Issuer product page · checked " + (rec.checked ?? checked), rec.profile);
+      if (rec.nameChange) link(panel, "Vanguard name change · 29 April 2026", rec.nameChange);
+      if (rec.profile) link(panel, "Issuer product information · checked " + (rec.checked ?? checked), rec.profile);
     }
     if (rec.assetClass === "Crypto") {
       link(panel, "Supply and risks · trust 10-K to 31 Dec 2025", rec.annual);
@@ -1124,7 +1146,7 @@
     continuing: ["Operations", "AMD’s continuing operations exclude USD 1,216m of operating cash from discontinued operations included in the archive."],
     reclassification: ["Reclassified", "Lilly’s 2023 filing moved development milestones into investing cash flows. Operating cash rose USD 105.2m for 2021 and USD 501.3m for 2022."],
     precision: ["Precision", "The earlier figure agrees when rounded to the later report’s precision."],
-    vintage: ["Unresolved", "Arista’s later comparative differs by USD 0.051m, more than ordinary rounding explains."],
+    vintage: ["Unresolved", "Arista’s later comparative differs by USD 0.051m. Subtracting rounded expenses from rounded gross profit reproduces it. The cause is unverified."],
     unknown: ["Review", "The cause is unverified. Check scope, dates, units and revisions."],
     scale: ["Check scale", "These values differ by at least 1,000 times. Check the source units before use. No multiplier applied."]
   };
