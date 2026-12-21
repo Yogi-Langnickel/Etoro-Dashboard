@@ -6,6 +6,36 @@ import "../src/intelligence.js";
 
 const { display, breakdown, share, stress, lookThrough, compare } = globalThis.PortfolioIntelligence;
 
+test("combined depth uses one source, consecutive years and both metrics through the latest period", () => {
+  const { annualDepth } = globalThis.PortfolioIntelligence;
+  const history = Array.from({ length: 10 }, (_, i) => ({ start: (2016 + i) + "-01-01", end: (2016 + i) + "-12-31",
+    amounts: { revenue: 30, net: i - 3 } }));
+  assert.equal(annualDepth({ info: { history } }, 10), true);
+  assert.equal(annualDepth({ rec: { history } }, 20), false);
+  assert.equal(annualDepth({ rec: { history, local: true } }, 5), false);
+  assert.equal(annualDepth({ archive: { history: history.slice(5) }, rec: { history: history.slice(0, 5) } }, 10), false);
+  history[1].end = "2017-12-30";
+  assert.equal(annualDepth({ archive: { history } }, 10), false);
+  assert.equal(annualDepth({ archive: { history } }, 5), true);
+  history.at(-1).amounts.net = null;
+  assert.equal(annualDepth({ archive: { history } }, 5), false);
+});
+
+test("largest holdings keep the full group value denominator and skip unpriced rows", () => {
+  const { priorityCoverage } = globalThis.PortfolioIntelligence;
+  const report = { asOf: "2025-02-01", thesis: "Hypothesis", risk: "Risk", test: "Check" };
+  const rows = Array.from({ length: 21 }, (_, i) => ({ value: i + 1, rec: i % 2 === 0 && report }));
+  rows.push({ value: null, rec: report });
+  const result = priorityCoverage(rows);
+  assert.equal(result.rows.length, 20);
+  assert.equal(result.qualifying.length, 10);
+  assert.equal(result.total, 230);
+  assert.equal(result.covered, 120);
+  assert.equal(result.share, 12000 / 230);
+  assert.equal(priorityCoverage([{ value: null, rec: report }]).share, null);
+  assert.equal(rows[0].value, 1);
+});
+
 test("AUD conversion uses units per EUR and never drops the denomination when FX is unknown", () => {
   const view = { accountCurrency: "USD" };
   const fx = { freshness: "current", rates: { EUR: 1, USD: 1.1, AUD: 1.65 }, rateDate: "2026-02-19" };

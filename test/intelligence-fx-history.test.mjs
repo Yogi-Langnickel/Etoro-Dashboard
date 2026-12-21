@@ -108,6 +108,38 @@ test("AUD attribution reconciles currency and interaction, aligned endpoint date
   near(api.audTrailing({ ...series, prices: [100, 101, 110] }, 0).aud, 32);
 });
 
+test("TARGET Easter closures roll back to Thursday, missing currency and ordinary weekdays stay unknown", async () => {
+  const dates = xml.replace("2025-02-05", "2025-04-22").replace("2025-01-31", "2025-04-17")
+    .replaceAll('<Cube currency="GBP" rate="1"/>', '<Cube currency="HKD" rate="8"/><Cube currency="NOK" rate="12"/><Cube currency="SEK" rate="11"/>');
+  const data = parseHistory(dates, Date.parse("2025-04-23"));
+  const { api, load } = browser(async () => Response.json({ ok: true, data }));
+  await load();
+  for (const currency of ["HKD", "SEK", "NOK"]) {
+    const result = api.attribution("2025-04-21", "2025-04-22", 10, 12, currency);
+    assert.equal(result.startDate, "2025-04-17");
+    near(result.aud, 8);
+    assert.equal(api.attribution("2025-04-16", "2025-04-22", 10, 12, currency), null);
+  }
+  assert.equal(api.attribution("2025-04-21", "2025-04-22", 10, 12, "GBP"), null);
+});
+
+test("issuer fund illustrations separate NAV, issuer market returns and benchmark with exact endpoint FX", async () => {
+  const calendar = xml.replace("2025-01-31", "2020-02-05");
+  const { api, load } = browser(async () => Response.json({ ok: true, data: parseHistory(calendar, now) }));
+  const rec = { assetClass: "ETF", asOf: "2025-02-05", annualized: [[5, 10, 5]], marketAnnualized: { 5: -2 } };
+  assert.equal(api.fundPerformance(rec, 5).change, null);
+  await load();
+  const nav = api.fundPerformance(rec, 5), market = api.fundPerformance(rec, 5, "market");
+  near(nav.asset, 61.051);
+  near(nav.change.aud, 93.2612);
+  near(nav.benchmarkChange.aud, 100 * (1.05 ** 5 * 1.2 - 1));
+  near(market.asset, 100 * (.98 ** 5 - 1));
+  assert.equal(api.fundPerformance(rec, 3), null);
+  assert.equal(api.fundPerformance(rec, 5, "raw"), null);
+  assert.equal(api.fundPerformance({ ...rec, marketAnnualized: {} }, 5, "market"), null);
+  assert.equal(api.fundPerformance({ ...rec, annualized: [[5, "10", 5]] }, 5), null);
+});
+
 test("malformed FX never links, retained dated evidence survives a failure and late responses cannot undo Clear", async () => {
   let finish, signal;
   const { api, load, control } = browser(async (_, options) => {

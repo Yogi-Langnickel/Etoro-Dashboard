@@ -44,10 +44,11 @@ test("dated partial ETF holdings are fractional and link only to confirmed commo
   for (const fund of funds) {
     const info = describe({ symbol: fund.symbol, assetClass: "ETF", assetCurrency: "USD", exchangeName: fund.exchange });
     assert.equal(info.constituentsDate, "2026-09-30");
-    assert.equal(info.constituents.length, fund.symbol === "VOO" ? 10 : 9);
+    assert.equal(info.constituents.length, fund.weights.GOOG && fund.weights.GOOGL ? 9 : 10);
     assert.ok(info.constituents.reduce((sum, x) => sum + x.weight, 0) < 1);
     assert.equal(Object.keys(fund.weights).length, 10);
-    assert.equal(info.constituents.filter(x => x.companyKey === "Alphabet").length, 1);
+    assert.equal(info.constituents.filter(x => x.companyKey === "Alphabet").length,
+      fund.weights.Alphabet || fund.weights.GOOG || fund.weights.GOOGL ? 1 : 0);
     assert.equal(new Set(info.constituents.map(x => x.companyKey)).size, info.constituents.length);
     assert.ok(info.constituents.every(x => x.weight > 0 && x.weight < 1));
   }
@@ -245,6 +246,37 @@ test("issuer results match only the exact share class, currency and venue", () =
     assert.equal(describe({ ...row, assetCurrency: "EUR" }).asOf, null);
     assert.equal(describe({ ...row, exchangeName: "NYSE Arca" }).asOf, null);
     assert.equal(describe({ ...row, fieldReasons: { symbol: "unconfirmed" } }).asOf, null);
+  }
+});
+
+test("listed returns and exposure cannot be unlocked by confirming missing or disputed listing fields", () => {
+  const { resolve, coverage } = globalThis.PortfolioResearch;
+  try {
+    for (const row of [equity, { symbol: "VGT", displayName: "Vanguard Information Technology ETF",
+      assetClass: "ETF", exchangeName: "NYSE Arca", assetCurrency: "USD" }]) {
+      const holding = { ...row };
+      assert.ok(resolve(holding));
+      for (const key of ["exchangeName", "assetCurrency", "assetClass"]) {
+        for (const missing of [true, false]) {
+          const { nodes, createElement } = testDocument();
+          globalThis.document = { createElement };
+          if (missing) delete holding[key];
+          else holding.fieldReasons = { [key]: "Unresolved" };
+          render(createElement("section"), { row: holding, refresh() {} });
+          assert.equal(nodes.some(n => n.tag === "button" && n.textContent.startsWith("Confirm ")), false);
+          assert.equal(resolve(holding), null);
+          assert.equal(coverage(holding).date, null);
+          assert.equal(describe(holding).constituents, null);
+          assert.equal(describe(holding).summary, "Identity unavailable");
+          holding[key] = row[key];
+          delete holding.fieldReasons;
+          assert.ok(resolve(holding));
+        }
+      }
+    }
+  } finally {
+    reset();
+    delete globalThis.document;
   }
 });
 

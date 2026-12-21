@@ -5,6 +5,7 @@
   const checked = "2026-12-20";
   const edgar = "https://www.sec.gov/Archives/edgar/data/";
   const iShares = "https://www.ishares.com/us/literature/fact-sheet/";
+  const jpmReport = "https://www.jpmorganchase.com/content/dam/jpmc/jpmorgan-chase-and-co/investor-relations/documents/annualreport-2025.pdf";
   const equity = { assetClass: "Equity", exchange: "Nasdaq", geography: "United States", sector: "Technology" };
   // USD millions except diluted EPS (USD) and weighted diluted shares (millions).
   // Cash outflows are represented as positive magnitudes.
@@ -293,7 +294,8 @@
         ["2024-12-31", { revenue: 28167, operating: 15582, net: 12874, eps: 13.89, shares: 927, cashFlow: 14780, capex: 474 }],
         ["2025-12-31", { revenue: 32791, operating: 18897, net: 14968, eps: 16.52, shares: 906, cashFlow: 17648, capex: 489 }]
       ],
-      performance: performance(dec25, [100, 101.16, 98.47, 121.51, 150.88, 164.50], dec25Index),
+      performance: performance(dec25.map(month => month + "-31"), [100, 101.16, 98.47, 121.51, 150.88, 164.50],
+        dec25Index, undefined, "December 31 reporting dates in the Class A indexed returns table."),
       summary: "Mastercard operates a payments network and sells related services. Both businesses contributed to the 16% increase in 2025 net revenue.",
       result: "The property and equipment cash flow proxy excludes USD 726m of separately capitalised software in 2025.",
       thesis: "Selling more services to network customers could expand revenue beyond payment processing.",
@@ -311,8 +313,9 @@
         ["2025-05-31", { revenue: 57399, operating: 17678, net: 12443, eps: 4.34, shares: 2866, cashFlow: 20821, capex: 21215 }],
         ["2026-05-31", { revenue: 67357, operating: 20606, net: 17087, eps: 5.83, shares: 2914, cashFlow: 31977, capex: 55663 }]
       ],
-      performance: performance(["2021-05", "2022-05", "2023-05", "2024-05", "2025-05", "2026-05"],
-        [100, 92.7, 138.9, 155.9, 222.7, 306.8], [100, 99.7, 102.6, 131.5, 149.3, 193.8]),
+      performance: performance(["2021-05-31", "2022-05-31", "2023-05-31", "2024-05-31", "2025-05-31", "2026-05-31"],
+        [100, 92.7, 138.9, 155.9, 222.7, 306.8], [100, 99.7, 102.6, 131.5, 149.3, 193.8], undefined,
+        "May 31 fiscal dates. The graph specifies May 31, 2021 and the five fiscal years ended May 31, 2026."),
       summary: "Oracle sells cloud capacity, software, hardware and services. Cloud sales reached USD 34.0bn in FY2026 and overtook software sales.",
       result: "Capital spending exceeded operating cash flow, even with USD 4.6bn of customer prepayments carrying a significant financing component. EPS reflects preferred dividends.",
       thesis: "As customers use more cloud capacity, the resulting cash receipts could eventually cover investment in additional infrastructure.",
@@ -357,6 +360,9 @@
     }),
     report({
       symbol: "JPM", name: "JPMorgan Chase", sector: "Financials", exchange: "NYSE", cik: 19617,
+      valuation: [["2024-12-31", 239.71, 19.75, jpmReport + "#page=2"], ["2025-12-31", 322.22, 20.02, jpmReport + "#page=2"]],
+      performance: performance(dec25.map(month => month + "-31"), [100, 127.73, 111.64, 145.96, 210.58, 289.18],
+        [100, 128.68, 105.37, 133.07, 166.37, 196.12], jpmReport + "#page=77", "December 31 fiscal endpoints, including weekends."),
       filing: edgar + "19617/000162828026008131/jpm-20251231.htm", signed: "2026-02-13",
       earlier: { filing: edgar + "19617/000001961724000225/jpm-20231231.htm", signed: "2024-02-16" },
       start: "2021-01-01", years: [
@@ -407,8 +413,8 @@
         ["2021-12-31", { revenue: 2948.037, net: 840.854, cashFlow: 1015.856 }],
         ["2022-12-31", { revenue: 4381.31, net: 1352.446, cashFlow: 492.813 }],
         ["2023-12-31", { revenue: 5860.2, operating: 2257.3, net: 2087.3, cashFlow: 2034 }],
-        ["2024-12-31", { revenue: 7003.1, operating: 2944.6, net: 2852.1, eps: 2.23, assets: 14043.9, liabilities: 4049.1, currentAssets: 11910.9, currentLiabilities: 2732.2, cashFlow: 3708.2 }],
-        ["2025-12-31", { revenue: 9005.7, operating: 3856.1, net: 3511.4, eps: 2.75, assets: 19448.6, liabilities: 7078.1, currentAssets: 16387, currentLiabilities: 5376.5, cashFlow: 4371.9 }]
+        ["2024-12-31", { revenue: 7003.1, operating: 2944.6, net: 2852.1, eps: 2.23, assets: 14043.9, liabilities: 4049.1, equity: 9994.8, currentAssets: 11910.9, currentLiabilities: 2732.2, cashFlow: 3708.2 }],
+        ["2025-12-31", { revenue: 9005.7, operating: 3856.1, net: 3511.4, eps: 2.75, assets: 19448.6, liabilities: 7078.1, equity: 12370.5, currentAssets: 16387, currentLiabilities: 5376.5, cashFlow: 4371.9 }]
       ],
       summary: "Arista supplies networking products and services for data centres and enterprise networks. Service revenue reached USD 1.43bn in 2025.",
       result: "Reported gross margin held at 64.1% in 2024 and 2025. Older operating profit is omitted because the filings differ slightly for 2023. Equipment purchases include intangibles and are excluded.",
@@ -459,29 +465,96 @@
   const base = { assetClass: "ETF", exchange: "NYSE Arca", asOf: "2026-09-30", geography: "United States", benchmark: "S&P 500", distributions: "Quarterly", segment: "US large companies" };
   // Selected issuer fact sheet returns in percent, NAV then the fund's own
   // benchmark. Keep calendar years separate from overlapping trailing periods.
+  // Market value total returns follow the issuer's convention at each date.
+  const vanguard = "https://workplace.vanguard.com/assets/corp/fund_communications/pdf_publish/us-products/fact-sheet/";
+  const prospectus = "https://personal1.vanguard.com/pub/Pdf/";
+  const closeBasis = "Closing price from 10 August 2020, bid/ask midpoint earlier.";
+  const vanguardBasis = "Primary exchange close from 15 July 2024, bid/ask midpoint earlier.";
+  const spdrBasis = "Bid/ask midpoint at NAV calculation time.";
+  function market(basis, one, three, five, ten) {
+    return { checked: "2026-12-21", marketBasis: basis, marketAnnualized: { 1: one, 3: three, 5: five, 10: ten } };
+  }
+  // Financial Highlights. Fiscal year-end NAV per share, distributions paid
+  // per share and reinvested NAV total returns, in ascending year order.
   const funds = [
     { ...base, symbol: "IVV", name: "iShares Core S&P 500 ETF", fee: 0.03, tech: 39.65, pe: 30.28, count: 504, nav: 15.71, index: 15.74,
       calendar: [[2021, 28.66, 28.71], [2022, -18.13, -18.11], [2023, 26.27, 26.29], [2024, 24.98, 25.02], [2025, 17.85, 17.88]],
       annualized: [[3, 22.85, 22.87], [5, 13.76, 13.78], [10, 15.30, 15.32]],
+      ...market(closeBasis, 15.78, 22.84, 13.77, 15.30),
       weights: { NVDA: 8.37, AAPL: 7.36, MSFT: 5.77, AMZN: 3.70, GOOGL: 3.06, AVGO: 2.53, GOOG: 2.45, META: 2.42, MU: 1.82, TSLA: 1.51 },
       url: iShares + "ivv-ishares-core-s-p-500-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "IVW", name: "iShares S&P 500 Growth ETF", benchmark: "S&P 500 Growth", segment: "US large growth companies", fee: 0.18, tech: 54.06, pe: 36.80, count: 151, nav: 18.21, index: 18.42,
       calendar: [[2021, 31.76, 32.01], [2022, -29.51, -29.41], [2023, 29.80, 30.03], [2024, 35.81, 36.07], [2025, 21.95, 22.18]],
       annualized: [[3, 28.24, 28.45], [5, 14.72, 14.91], [10, 17.78, 17.98]],
+      ...market(closeBasis, 18.29, 28.26, 14.73, 17.79),
       weights: { NVDA: 15, MSFT: 10.33, AAPL: 6.59, GOOGL: 5.48, AVGO: 4.53, GOOG: 4.39, META: 4.34, AMZN: 3.52, MU: 3.26, AMD: 2.71 },
       url: iShares + "ivw-ishares-s-p-500-growth-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "IWB", name: "iShares Russell 1000 ETF", benchmark: "Russell 1000", segment: "US large and mid-size companies", fee: 0.15, tech: 37.86, pe: 29.48, count: 1023, nav: 14.84, index: 15.01,
       calendar: [[2021, 26.27, 26.45], [2022, -19.24, -19.13], [2023, 26.40, 26.53], [2024, 24.33, 24.51], [2025, 17.19, 17.37]],
       annualized: [[3, 22.31, 22.46], [5, 12.86, 13.01], [10, 14.89, 15.04]],
+      ...market(closeBasis, 14.98, 22.35, 12.87, 14.90),
       weights: { NVDA: 7.57, AAPL: 6.84, MSFT: 5.41, AMZN: 3.43, GOOGL: 2.85, AVGO: 2.32, GOOG: 2.30, META: 2.26, MU: 1.71, TSLA: 1.47 },
       url: iShares + "iwb-ishares-russell-1000-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "SPY", name: "State Street SPDR S&P 500 ETF Trust", fee: 0.0945, tech: 39.71, count: 504, nav: 15.60, index: 15.74,
+      annualized: [[3, 22.73, 22.89], [5, 13.65, 13.79], [10, 15.18, 15.33]],
+      ...market(spdrBasis, 15.66, 22.73, 13.66, 15.18),
       weights: { NVDA: 8.38, AAPL: 7.37, MSFT: 5.77, AMZN: 3.71, GOOGL: 3.06, AVGO: 2.53, GOOG: 2.46, META: 2.42, MU: 1.82, TSLA: 1.52 },
       url: "https://www.ssga.com/library-content/products/factsheets/etfs/us/factsheet-us-en-spy.pdf", profile: "https://www.ssga.com/us/en/intermediary/etfs/state-street-spdr-sp-500-etf-trust-spy" },
     { ...base, symbol: "VOO", name: "Vanguard S&P 500 ETF", fee: 0.03, tech: 39.7, count: 505, nav: 15.70, index: 15.74,
       annualized: [[3, 22.85, 22.89], [5, 13.75, 13.79], [10, 15.29, 15.33]],
+      ...market(vanguardBasis, 15.78, 22.88, 13.76, 15.30), assetsMillion: 1032260,
+      highlights: { url: prospectus + "p968.pdf#page=32", end: "2025-12-31",
+        nav: [343.93, 436.47, 351.41, 436.63, 538.61, 627.02], paid: [5.437, 5.947, 6.357, 6.704, 7.068],
+        returns: [28.66, -18.15, 26.25, 24.98, 17.84] },
       weights: { NVDA: 8.4, AAPL: 7.4, MSFT: 5.8, Alphabet: 5.5, AMZN: 3.7, AVGO: 2.5, META: 2.4, MU: 1.8, TSLA: 1.5, AMD: 1.5 },
-      url: "https://workplace.vanguard.com/assets/corp/fund_communications/pdf_publish/us-products/fact-sheet/F0968.pdf" },
+      url: vanguard + "F0968.pdf" },
+    { ...base, symbol: "VTI", name: "Vanguard Morningstar Total Stock Market ETF", benchmark: "Morningstar US Total Market Index",
+      segment: "US companies across market sizes", fee: 0.03, count: 3519, nav: 15.33, index: 15.33, assetsMillion: 689219,
+      annualized: [[3, 22.32, 22.33], [5, 12.56, 12.56], [10, 14.70, 14.70]],
+      ...market(vanguardBasis, 15.35, 22.34, 12.56, 14.70),
+      highlights: { url: prospectus + "p961.pdf#page=107", end: "2025-12-31",
+        nav: [194.61, 241.49, 191.25, 237.25, 289.70, 335.26], paid: [2.930, 3.183, 3.413, 3.674, 3.757],
+        returns: [25.72, -19.50, 26.03, 23.75, 17.14] },
+      weights: { NVDA: 7.1, AAPL: 6.6, MSFT: 5.2, Alphabet: 4.9, AMZN: 3.3, AVGO: 2.3, META: 2.2, MU: 1.6, TSLA: 1.4, AMD: 1.4 },
+      url: vanguard + "F0970.pdf" },
+    { ...base, symbol: "VGT", name: "Vanguard Information Technology ETF", benchmark: "MSCI US Investable Market Information Technology 25/50",
+      segment: "US technology companies", fee: 0.09, count: 318, nav: 35.19, index: 35.31, assetsMillion: 154542,
+      returnIndex: "Information Technology Spliced Index (includes a transition index in 2018)",
+      annualized: [[3, 35.04, 35.11], [5, 20.92, 21.02], [10, 24.72, 24.83]],
+      ...market(vanguardBasis, 35.25, 35.06, 20.93, 24.72),
+      highlights: { url: prospectus + "p954.pdf#page=104", end: "2026-08-31", adjustment: "Issuer adjusted for an eight-for-one split.",
+        nav: [53.31, 43.65, 55.60, 71.73, 87.08, 120.49], paid: [0.373, 0.385, 0.462, 0.391, 0.433],
+        returns: [-17.50, 28.47, 29.98, 22.02, 38.99] },
+      weights: { NVDA: 17.6, AAPL: 15.9, MSFT: 11.2, MU: 4.5, AVGO: 4.1, AMD: 3.7, INTC: 2, CSCO: 1.6, LRCX: 1.6, PLTR: 1.6 },
+      url: vanguard + "F0958.pdf" },
+    { ...base, symbol: "XLK", name: "State Street Technology Select Sector SPDR ETF", benchmark: "Technology Select Sector Index",
+      segment: "S&P 500 technology companies", fee: 0.08, count: 74, nav: 39.47, index: 39.57,
+      annualized: [[3, 34.49, 34.61], [5, 22.14, 22.25], [10, 24.66, 24.83]],
+      ...market(spdrBasis, 39.53, 34.51, 22.16, 24.67),
+      weights: { NVDA: 15.47, AAPL: 13.61, MSFT: 10.66, AMD: 5.06, AVGO: 4.68, MU: 4.47, INTC: 3.39, PLTR: 2.44, CSCO: 2.4, LRCX: 2.33 },
+      url: "https://www.ssga.com/library-content/products/factsheets/etfs/us/factsheet-us-en-xlk.pdf",
+      profile: "https://www.ssga.com/us/en/intermediary/etfs/state-street-technology-select-sector-spdr-etf-xlk" },
+    { ...base, symbol: "SOXX", name: "iShares Semiconductor ETF", exchange: "Nasdaq", benchmark: "NYSE Semiconductor Index",
+      segment: "US-listed semiconductor companies", geography: null, fee: 0.33, count: 30, nav: 110.14, index: 111, assetsMillion: 48434.55,
+      calendar: [[2021, 44, 44.70], [2022, -35.03, -34.77], [2023, 66.90, 67.61], [2024, 12.97, 13.41], [2025, 40.71, 41.22]],
+      annualized: [[3, 54.08, 54.61], [5, 31.76, 32.27], [10, 32.41, 32.99]],
+      ...market(closeBasis, 110.41, 54.16, 31.78, 32.43),
+      weights: { INTC: 9.59, AMD: 9.28, MU: 7.93, NVDA: 7.39, AVGO: 6.77, MRVL: 4.46, AMAT: 3.98, KLAC: 3.97, ADI: 3.91, LRCX: 3.89 },
+      url: iShares + "soxx-ishares-semiconductor-etf-fund-fact-sheet-en-us.pdf" },
+    { ...base, symbol: "IWF", name: "iShares Russell 1000 Growth ETF", benchmark: "Russell 1000 Growth Index",
+      segment: "US large and mid-size growth companies", fee: 0.18, tech: 56.37, count: 371, nav: 7.29, index: 7.5, assetsMillion: 127738.01,
+      calendar: [[2021, 27.37, 27.60], [2022, -29.26, -29.14], [2023, 42.49, 42.68], [2024, 33.11, 33.36], [2025, 18.34, 18.56]],
+      annualized: [[3, 24.05, 24.24], [5, 13.47, 13.65], [10, 17.94, 18.15]],
+      ...market(closeBasis, 7.36, 24.06, 13.48, 17.95),
+      weights: { NVDA: 15.66, AAPL: 7.67, GOOGL: 5.89, MSFT: 5.6, AVGO: 4.8, GOOG: 4.76, META: 3.83, MU: 3.53, TSLA: 3.05, AMD: 2.93 },
+      url: iShares + "iwf-ishares-russell-1000-growth-etf-fund-fact-sheet-en-us.pdf" },
+    { ...base, symbol: "IYW", name: "iShares U.S. Technology ETF", benchmark: "Russell 1000 Technology RIC 22.5/45 Capped Index",
+      segment: "US technology companies", fee: 0.37, count: 149, nav: 35.35, index: 35.84, assetsMillion: 26532.59,
+      calendar: [[2021, 35.19, 35.73], [2022, -34.80, -34.55], [2023, 65.50, 65.96], [2024, 30.21, 30.74], [2025, 25.44, 25.91]],
+      annualized: [[3, 36.45, 36.88], [5, 21.55, 21.97], [10, 25.10, 25.58]],
+      ...market(closeBasis, 35.40, 36.47, 21.57, 25.11),
+      weights: { NVDA: 17.05, AAPL: 15.41, MSFT: 12.21, META: 3.42, AMD: 3.21, AVGO: 3.12, MU: 3.03, INTC: 2.63, GOOGL: 2.47, GOOG: 2 },
+      url: iShares + "iyw-ishares-u-s-technology-etf-fund-fact-sheet-en-us.pdf" },
     { ...base, symbol: "QQQ", name: "Invesco QQQ ETF", exchange: "Nasdaq", geography: null, distributions: null, benchmark: "Nasdaq-100", segment: "large Nasdaq-listed non-financial companies", fee: 0.18, tech: 68, nav: 23.74, index: 24,
       annualized: [[3, 28.05, 28.31], [5, 16.33, 16.56], [10, 20.91, 21.16]],
       weights: { NVDA: 8.33, AAPL: 7.35, MSFT: 5.76, MU: 5.02, AMD: 4.17, AMZN: 4.07, META: 3.26, GOOGL: 3.05, GOOG: 2.85, TSLA: 2.82 },

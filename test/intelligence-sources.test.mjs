@@ -67,22 +67,45 @@ test("Microsoft uses fiscal dates and Amazon uses the last trading day and its r
 
 test("fund NAV returns retain the issuer's calendar and overlapping annualised horizons separately", () => {
   const calendar = funds.filter(rec => rec.calendar);
-  assert.deepEqual(calendar.map(rec => rec.symbol), ["IVV", "IVW", "IWB"]);
+  assert.deepEqual(calendar.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "SOXX", "IWF", "IYW"]);
   for (const rec of calendar) {
     assert.deepEqual(rec.calendar.map(row => row[0]), [2021, 2022, 2023, 2024, 2025]);
     assert.equal(new URL(rec.url).hostname, "www.ishares.com");
     assert.ok(rec.calendar[1][1] < 0);
   }
   const multi = funds.filter(rec => rec.annualized);
-  assert.deepEqual(multi.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "VOO", "QQQ"]);
+  assert.deepEqual(multi.map(rec => rec.symbol), ["IVV", "IVW", "IWB", "SPY", "VOO", "VTI", "VGT", "XLK", "SOXX", "IWF", "IYW", "QQQ"]);
   for (const rec of multi) {
     assert.equal(rec.asOf, "2026-09-30");
     assert.deepEqual(rec.annualized.map(row => row[0]), [3, 5, 10]);
     assert.ok([...rec.annualized, ...rec.calendar ?? []].every(row => row.length === 3 && row.every(Number.isFinite)));
     assert.equal(rec.performance, undefined);
+    if (rec.symbol !== "QQQ") {
+      assert.deepEqual(Object.keys(rec.marketAnnualized), ["1", "3", "5", "10"]);
+      assert.ok(rec.marketBasis.includes("midpoint"));
+    }
+    if (rec.highlights) {
+      const { nav, paid, returns } = rec.highlights;
+      assert.equal(nav.length, 6);
+      assert.equal(paid.length, 5);
+      assert.equal(returns.length, 5);
+      for (const [i, total] of returns.entries()) {
+        // Distribution timing means the simple cash result is only a cross-check.
+        assert.ok(Math.abs((nav[i + 1] + paid[i]) / nav[i] - 1 - total / 100) < .01);
+      }
+    }
   }
   assert.deepEqual(multi.find(rec => rec.symbol === "QQQ").annualized[1], [5, 16.33, 16.56]);
   assert.deepEqual(calendar.find(rec => rec.symbol === "IVV").calendar[1], [2022, -18.13, -18.11]);
+});
+
+test("JPM year-end closes use the issuer's EPS basis and a separate reinvested stock index", () => {
+  const jpm = issuers.find(rec => rec.symbol === "JPM");
+  assert.deepEqual(jpm.performance.rows.at(-1), ["2025-12-31", 289.18, 196.12]);
+  assert.deepEqual(jpm.valuation.map(row => row[1]), [239.71, 322.22]);
+  for (const [date, , eps] of jpm.valuation) {
+    assert.equal(jpm.history.find(year => year.end === date).amounts.eps, eps);
+  }
 });
 
 test("filing arithmetic preserves negative cash after capex and split-adjusted comparatives", () => {

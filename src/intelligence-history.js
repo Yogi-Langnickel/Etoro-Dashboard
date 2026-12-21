@@ -330,8 +330,18 @@
   let archive = null, fxRequest = null, fxNotice = "";
   const fxStatus = () => fxNotice || "Load historical FX in Coverage.";
   const fxSource = "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html";
-  const fxDay = date => ![0, 6].includes(new Date(date).getUTCDay()) &&
-    !["01-01", "05-01", "12-25", "12-26"].includes(date.slice(5));
+  function fxDay(date) {
+    const utc = new Date(date);
+    if ([0, 6].includes(utc.getUTCDay()) || ["01-01", "05-01", "12-25", "12-26"].includes(date.slice(5))) return false;
+    // Match the server's modern TARGET calendar (Gregorian Easter).
+    const year = utc.getUTCFullYear(), a = year % 19, b = Math.floor(year / 100), c = year % 100;
+    const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const offset = h + l - 7 * m + 114;
+    const sunday = Date.UTC(year, Math.floor(offset / 31) - 1, offset % 31 + 1);
+    return utc.getTime() !== sunday - 2 * DAY && utc.getTime() !== sunday + DAY;
+  }
   function readArchive(payload) {
     check(exact(payload, ["ok", "data"]) && payload.ok === true &&
       exact(payload.data, ["source", "basis", "receivedAt", "expected", "rows"]));
@@ -347,7 +357,7 @@
         row.date >= "2010-01-01" && row.date <= receivedAt.slice(0, 10) && (!previous || row.date < previous) &&
         row.rates && typeof row.rates === "object" && !Array.isArray(row.rates));
       for (const [code, value] of Object.entries(row.rates)) {
-        check(["AUD", "USD", "GBP", "CHF", "JPY", "CAD", "NZD"].includes(code) && positive(value) && value <= 1e9);
+        check(["AUD", "USD", "GBP", "CHF", "JPY", "CAD", "NZD", "HKD", "SEK", "NOK"].includes(code) && positive(value) && value <= 1e9);
       }
       previous = row.date;
       quotes.set(row.date, { ...row.rates, EUR: 1 });
@@ -357,8 +367,7 @@
   function rateAt(date, currency) {
     if (!validDate(date) || date >= iso(Date.now())) return null;
     if (currency === "AUD") return { date, rate: 1 };
-    // Only weekends and fixed TARGET closures can move this date. A missing
-    // publication (including a movable holiday) makes this endpoint unavailable.
+    // Only known TARGET closures can move this date. A missing weekday stays unavailable.
     while (!fxDay(date)) date = iso(Date.parse(date) - DAY);
     const rates = archive?.quotes.get(date);
     const code = currency === "GBX" ? "GBP" : currency;
@@ -393,11 +402,111 @@
     root.append(note("AUD return = asset return + currency return + their interaction (asset × currency in decimals). Rounding can affect displayed totals."));
     if (currency === "AUD") return root.append(note("AUD listing. No FX conversion."));
     root.append(note("Calculated from ECB reference rates, AUD per EUR ÷ " + currency +
-      " per EUR. Indicative only, generally published around 16:00 CET. Uses completed calendar dates, stepping back only over weekends and fixed TARGET holidays. Missing dates or currencies stay unavailable. Rates and market closes are not simultaneous. No fees, tax or account performance."),
+      " per EUR. Indicative only, generally published around 16:00 CET. Uses completed calendar dates, stepping back only over weekends and TARGET holidays. Missing dates or currencies stay unavailable. Rates and market closes are not simultaneous. Excludes investor fees and tax."),
       note(fxStatus()), link("ECB reference rates", fxSource));
   }
   function rateLabel(value, start) {
     return value ? (start ? value.startDate : value.endDate) + " · " + format(start ? value.startRate : value.endRate) : "—";
+  }
+  // An issuer's annualised return is one observation for the entire horizon.
+  // Do not invent annual prices or infer intermediate drawdowns from it.
+  function fundPerformance(rec, years, basis = "nav") {
+    if (rec?.assetClass !== "ETF" || !rec.annualized || !validDate(rec.asOf) ||
+        ![1, 3, 5, 10].includes(years) || !["nav", "market"].includes(basis)) return null;
+    const to = rec.asOf, from = (Number(to.slice(0, 4)) - years) + to.slice(4);
+    const [, nav, index] = years === 1 ? [1, rec.nav, rec.index] : rec.annualized.find(row => row[0] === years) ?? [];
+    const rate = basis === "market" ? rec.marketAnnualized?.[years] : nav;
+    if (!validDate(from) || !numeric(rate) || !numeric(index) || rate <= -100 || index <= -100) return null;
+    const final = 100 * (1 + rate / 100) ** years, reference = 100 * (1 + index / 100) ** years;
+    if (!positive(final) || !positive(reference)) return null;
+    return { from, to, asset: final - 100, benchmark: reference - 100,
+      change: attribution(from, to, 100, final, "USD"), benchmarkChange: attribution(from, to, 100, reference, "USD") };
+  }
+  function illustration(root, period) {
+    const { from, to, asset, benchmark, change, benchmarkChange } = period;
+    const amount = value => numeric(value) ? (10000 * (1 + value / 100)).toLocaleString("en-AU", { maximumFractionDigits: 2 }) : "—";
+    root.replaceChildren(node("h4", from + " to " + to + " · cumulative return"),
+      note("USD " + pct(asset) + " · benchmark " + pct(benchmark) + " · difference " + format(asset - benchmark) + " pp"));
+    if (!change || !benchmarkChange) {
+      root.append(note("AUD illustration needs exact dates and compatible rates."));
+      return;
+    }
+    root.append(node("strong", "AUD 10,000 → AUD " + amount(change.aud) + " · " + pct(change.aud)),
+      note("Benchmark AUD " + amount(benchmarkChange.aud) + " · " + pct(benchmarkChange.aud)),
+      note("Asset " + pct(asset) + " + FX " + pct(change.fx) + " + interaction " + format(change.interaction) + " pp."),
+      note("ECB dates and AUD per USD · " + rateLabel(change, true) + " → " + rateLabel(change, false)));
+  }
+  function fundPanel(panel, rec) {
+    if (!fundPerformance(rec, 5)) return;
+    const section = node("details", undefined, "pi-history");
+    const select = node("select", undefined, "pi-fund-period"), output = node("div");
+    const controls = node("div", undefined, "pi-controls pi-choice");
+    output.setAttribute("aria-live", "polite");
+    const label = node("label", "Fund return period and basis");
+    for (const basis of ["nav", "market"]) for (const years of [1, 3, 5, 10]) {
+      if (!fundPerformance(rec, years, basis)) continue;
+      const option = node("option", (basis === "nav" ? "NAV" : "Market value") + " · " + years + (years === 1 ? " year" : " years"));
+      option.value = basis + "-" + years;
+      select.append(option);
+    }
+    select.value = "nav-5";
+    const update = () => {
+      const [basis, years] = select.value.split("-");
+      illustration(output, fundPerformance(rec, Number(years), basis));
+      attributionNotes(output, "USD");
+    };
+    select.addEventListener("change", update);
+    label.append(select);
+    controls.append(label);
+    section.append(node("summary", "Fund growth · USD and AUD illustration"), controls, output,
+      note("Hypothetical total return with reinvestment. Rounded issuer annualised rates compounded over the selected years to the reporting date. Benchmark · " +
+        (rec.returnIndex ?? rec.benchmark) + ". NAV measures net asset value. " +
+        (rec.marketBasis ? "Market value basis · " + rec.marketBasis : "") + " No daily prices or account returns."));
+    update();
+    panel.append(section);
+    return update;
+  }
+  function issuerWindow(root, rec) {
+    const { rows, benchmark, filing, basis } = rec.performance;
+    const controls = node("div", undefined, "pi-controls"), output = node("div");
+    output.setAttribute("aria-live", "polite");
+    const selector = (title, initial) => {
+      const label = node("label", title), select = node("select");
+      for (const [i, [date]] of rows.entries()) {
+        const option = node("option", date);
+        option.value = String(i);
+        select.append(option);
+      }
+      select.value = String(initial);
+      label.append(select);
+      controls.append(label);
+      return select;
+    };
+    const start = selector("Issuer start", 0), end = selector("Issuer end", rows.length - 1);
+    const update = () => {
+      const first = rows[Number(start.value)], last = rows[Number(end.value)];
+      if (first[0] >= last[0]) return output.replaceChildren(note("Choose an end after the start."));
+      illustration(output, { from: first[0], to: last[0],
+        asset: percentChange(last[1], first[1]), benchmark: percentChange(last[2], first[2]),
+        change: attribution(first[0], last[0], first[1], last[1], "USD"),
+        benchmarkChange: attribution(first[0], last[0], first[2], last[2], "USD") });
+      output.append(note(fxStatus()));
+    };
+    for (const select of [start, end]) select.addEventListener("change", update);
+    update();
+    root.append(node("h4", "Issuer total return · hypothetical growth"), controls, output,
+      note("Rounded USD index with reinvested dividends versus " + benchmark + ". Annual observations only. No account performance. " + (basis ?? "")),
+      link("Issuer report", filing ?? rec.filing));
+    const full = node("div");
+    root.append(full);
+    issuerPanel(full, rec.performance);
+    return () => {
+      update();
+      const expanded = full.firstElementChild?.open;
+      full.replaceChildren();
+      issuerPanel(full, rec.performance);
+      if (expanded && full.firstElementChild) full.firstElementChild.open = true;
+    };
   }
   function issuerPanel(panel, performance) {
     const result = audPerformance(performance);
@@ -409,7 +518,7 @@
     }
     const detail = node("details", undefined, "pi-history");
     const benchmark = audPerformance(performance, 2);
-    detail.append(node("summary", "Issuer return in AUD " + pct(result.aud) + " · " + performance.benchmark + " " + pct(benchmark?.aud)),
+    detail.append(node("summary", "Full span " + result.from + " to " + result.to + " · Issuer return in AUD " + pct(result.aud) + " · " + performance.benchmark + " " + pct(benchmark?.aud)),
       note("Retrospective conversion of the USD total-return index on the published reporting dates. " +
         "FX movement " + pct(result.fx) + " · interaction " + pct(result.interaction) + "."));
     const [base] = performance.rows;
@@ -765,19 +874,31 @@
     root.replaceChildren(panel);
     const row = ctx.row;
     panel.append(node("h3", row ? row.symbol + " · instrument history" : "Public instrument histories"));
-    const riskHistory = node("div");
-    let previous;
+    const published = node("div"), riskHistory = node("div");
+    let previous, refreshPublished;
     function recheck() {
       if (!row) return;
       const match = linked(row);
+      const report = globalThis.PortfolioResearch?.resolve?.(row);
       const candidate = local.find(s => s.symbol === row.symbol);
       const confirmable = compatible(row, candidate);
       const native = nativeToken(row);
       const available = native && cryptoSeries.some(s => s.symbol === row.symbol);
-      if (previous && previous.match === match && previous.candidate === candidate &&
+      if (previous && previous.report === report && previous.match === match && previous.candidate === candidate &&
           previous.confirmable === confirmable && previous.native === native && previous.available === available && previous.fxNotice === fxNotice) return;
+      // Keep the user's date and basis controls mounted across FX reads.
+      // A different identity or late conflict must retract the old report.
+      if (previous?.report !== report) {
+        published.replaceChildren();
+        refreshPublished = null;
+        if (report?.performance) refreshPublished = issuerWindow(published, report);
+        if (report?.annualized) {
+          refreshPublished = fundPanel(published, report);
+          published.append(link("Fund report · " + report.asOf, report.url));
+        }
+      } else if (previous?.fxNotice !== fxNotice) refreshPublished?.();
       if (previous) riskHistory.replaceChildren();
-      previous = { match, candidate, confirmable, native, available, fxNotice };
+      previous = { report, match, candidate, confirmable, native, available, fxNotice };
       if (match) {
         riskHistory.append(note((match.records ? "Coin Metrics · confirmed identity" : "Local assertion · " + match.source) +
           " · " + match.currency + " · " + match.basis + " · " + match.receivedAt));
@@ -807,7 +928,7 @@
     }
     if (row) {
       recheck();
-      panel.append(riskHistory);
+      panel.append(published, riskHistory);
       brokerHistory(panel, row);
     }
     const status = note(historyNotice());
@@ -889,5 +1010,5 @@
     comparisons(panel, list);
   }
 
-  globalThis.PortfolioHistory = Object.freeze({ render, describe, fxControl, fxStatus, issuerPanel, audPerformance, audTrailing, attribution, comparison: linked, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
+  globalThis.PortfolioHistory = Object.freeze({ render, describe, fxControl, fxStatus, issuerPanel, fundPanel, fundPerformance, audPerformance, audTrailing, attribution, comparison: linked, nativeToken, refreshControl, reset, trailing, recovery, rollingChanges, analyse, correlate, publicSeries, localSeries, compatible });
 })();

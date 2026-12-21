@@ -1,7 +1,7 @@
 // ECB euro reference rates. Fixed public archive, no user input or account context.
 import { expectedRateDate, publicationDay } from "./ecb-fx.mjs";
 export const HISTORY_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml";
-const currencies = new Set(["AUD", "USD", "GBP", "CAD", "CHF", "JPY", "NZD"]);
+const currencies = new Set(["AUD", "USD", "GBP", "CAD", "CHF", "JPY", "NZD", "HKD", "NOK", "SEK"]);
 const limit = 12_000_000;
 const unavailable = (status = 503) => Object.assign(new Error("Historical reference rates unavailable"), { status });
 function requireValid(condition) { if (!condition) throw unavailable(); }

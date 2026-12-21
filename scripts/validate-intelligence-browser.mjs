@@ -52,6 +52,8 @@ async function exercise(browser, base, parent, embedded) {
   let releaseFx, releaseFxFailure;
   const delayedFx = new Promise(resolve => { releaseFx = resolve; });
   const delayedFxFailure = new Promise(resolve => { releaseFxFailure = resolve; });
+  let releaseFund;
+  const delayedFund = new Promise(resolve => { releaseFund = resolve; });
   let archives = 0, fxReads = 0, secondary = 0, releaseCrypto, pendingClear;
   const delayedCrypto = new Promise(resolve => { releaseCrypto = resolve; });
   let releaseFilings, releaseConflict, filingRequests = 0;
@@ -97,14 +99,15 @@ async function exercise(browser, base, parent, embedded) {
     if (url.pathname === "/api/research/filing-history" || url.pathname === "/api/research/fx-history") {
       if (url.search) errors++;
       if (url.pathname.endsWith("fx-history")) {
-        if (++fxReads === 2) {
+        if ([2, 5].includes(++fxReads)) {
           await delayedFx;
           return route.fulfill({ json: { ok: true, data: {
             source: "ECB", basis: "units-per-EUR", receivedAt: new Date().toISOString(), expected: "2025-12-24",
-            rows: ["2025-12-24", "2020-12-24"].map((date, i) => ({ date, rates: { USD: 1, AUD: 1.6 - i * .1 } }))
+            rows: ["2025-12-24", "2024-12-27", "2021-12-24", "2020-12-24"].map((date, i) => ({ date, rates: { USD: 1, AUD: 1.6 - i * .1 } }))
           } } });
         }
         if (fxReads === 3) await delayedFxFailure;
+        if (fxReads === 4) await delayedFund;
       } else if (++archives === 2) {
         return route.fulfill({ json: { ok: true, data: {
           source: "ZanderL1337", revision: "52ffbbfad9272e6c35fd0e93053b8854033a2384",
@@ -444,7 +447,7 @@ async function exercise(browser, base, parent, embedded) {
   await query.focus();
   await query.evaluate(el => el.setSelectionRange(1, 2));
   releaseFx();
-  await reports.locator("summary").filter({ hasText: /Issuer return in AUD/ }).waitFor();
+  await reports.locator("summary").filter({ hasText: /Full span 2020-12-26 to 2025-12-27 · Issuer return in AUD/ }).waitFor();
   assert.equal(await query.inputValue(), "SYN");
   assert.equal(await catalog.locator("select").inputValue(), "SYN · Synthetic SYN · 10 FY");
   assert.ok(await query.evaluate(el => el.ownerDocument.activeElement === el && el.selectionStart === 1 && el.selectionEnd === 2));
@@ -548,8 +551,80 @@ async function exercise(browser, base, parent, embedded) {
   await open("compare");
   assert.equal(await evidence.locator("thead th").count(), 3, "New snapshot clears selected companies");
   assert.equal(await picker.locator("optgroup").count(), 1, "Public library only");
+  for (const symbol of ["MSFT", "AAPL"]) await content.getByRole("button", { name: new RegExp("Remove " + symbol) }).click();
+  for (const symbol of ["JPM", "MA"]) {
+    await picker.selectOption(await picker.locator("option").filter({ hasText: symbol + " · public" }).evaluate(el => el.value));
+  }
+  await metric.selectOption("commonUSD");
+  const commonStart = content.getByLabel("Common start");
+  await commonStart.selectOption("2024-12-31");
+  assert.equal(await content.locator(".pi-trends rect").count(), 4);
+  await content.locator(".pi-trends summary").first().press("Enter");
+  assert.match(await content.locator(".pi-trends").innerText(), /2024-12-31 · 100 · S&P 500 100/);
+  await metric.selectOption("commonAUD");
+  assert.match(await content.innerText(), /Missing FX dates affect 1 interval from the base/);
+  assert.equal(await content.locator(".pi-trends rect").count(), 0);
+  await metric.selectOption("performance");
+  assert.equal(await content.locator(".pi-trends rect").count(), 12);
+  await picker.selectOption(await picker.locator("option").filter({ hasText: "WES.ASX · issuer" }).evaluate(el => el.value));
+  await content.locator("summary").filter({ hasText: /WES.ASX · issuer/ }).press("Enter");
+  assert.match(await content.innerText(), /Issuer only · Australian reporting · AUD millions/);
+  await open("history");
+  await loadFx.press("Enter");
+  await open("research");
+  await reports.locator(":scope > summary").press("Enter");
+  await reports.locator("select").first().selectOption({ label: "VGT · Vanguard Information Technology ETF" });
+  await reports.locator("summary").filter({ hasText: /Fund returns/ }).press("Enter");
+  await reports.locator("summary").filter({ hasText: /Fund growth/ }).press("Enter");
+  const basis = reports.getByLabel("Fund return period and basis");
+  await page.setViewportSize({ width: 320, height: 700 });
+  assert.ok((await basis.boundingBox()).height >= 40);
+  await basis.selectOption("market-10");
+  await basis.focus();
+  releaseFund();
+  await reports.getByText(/Historical FX unavailable/).first().waitFor();
+  assert.equal(await basis.inputValue(), "market-10");
+  assert.ok(await basis.evaluate(el => el.ownerDocument.activeElement === el));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.match(await reports.innerText(), /2016-09-30 to 2026-09-30/);
+  assert.match(await reports.innerText(), /eight-for-one split/);
   await open("history");
   await content.getByText("Public instrument histories").waitFor();
+  await loadFx.press("Enter");
+  await content.getByText(/ECB · 4 dates through/).waitFor();
+  // Give History a matched synthetic row and revoke its identity on the
+  // next evidence update, after FX refresh has preserved the user's dates.
+  assert.deepEqual(await section.evaluate(async el => {
+    const { PortfolioHistory } = el.ownerDocument.defaultView;
+    const root = el.ownerDocument.createElement("div");
+    el.append(root);
+    const row = { symbol: "AMD", exchangeName: "Nasdaq", assetClass: "Equity", assetCurrency: "USD" };
+    let refresh;
+    refresh = PortfolioHistory.render(root, { row, refresh: reason => refresh(reason) });
+    const [start, end] = root.querySelectorAll("select");
+    start.value = "1";
+    end.value = "4";
+    end.dispatchEvent(new Event("change"));
+    end.focus();
+    const output = end.closest(".pi-controls").nextElementSibling;
+    const states = [];
+    await new Promise(resolve => {
+      const trigger = PortfolioHistory.fxControl(root, { refresh: reason => {
+        refresh(reason);
+        states.push(output.innerText);
+        if (states.length === 2) resolve();
+      } });
+      trigger.run.click();
+    });
+    const stable = el.ownerDocument.activeElement === end && states.every(text =>
+      text.includes("2021-12-25 to 2024-12-28") && text.includes("AUD 10,000")) &&
+      states[0].includes("Loading historical ECB") && states[1].includes("Stale ECB evidence retained");
+    row.fieldReasons = { symbol: "Conflict" };
+    refresh("filings");
+    const revoked = !root.contains(end) && !root.innerText.includes("Issuer total return");
+    root.remove();
+    return [stable, revoked];
+  }), [true, true]);
   // Exercise a complete one-second freshness interval with the panel open.
   await section.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
   assert.ok(await content.getByText("Public instrument histories").isVisible());

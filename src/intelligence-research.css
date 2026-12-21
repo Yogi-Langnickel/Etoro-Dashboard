@@ -31,6 +31,20 @@
 .research-brief :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .research-library { margin-top: 1rem; border-top: 1px solid var(--line); }
 .research-library-archive :is(input, select), .research-library select { display: block; max-width: 100%; margin-top: .35rem; }
+.research-library select {
+  appearance: auto;
+  box-sizing: border-box;
+  width: min(100%, 35rem);
+  min-width: 0;
+  min-height: 40px;
+  padding: .4rem .55rem;
+  border: 1px solid #647990;
+  border-radius: .35rem;
+  background: var(--bg);
+  color: var(--text);
+  font-size: .875rem;
+  text-overflow: ellipsis;
+}
 
 .research-library-archive :is(input, select) { height: 42px; box-sizing: border-box; width: min(100%, 35rem); }
 .research-refresh { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; min-width: 0; }

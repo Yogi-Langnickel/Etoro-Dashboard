@@ -8,6 +8,46 @@ const { match } = globalThis.PortfolioIssuerLinks;
 const listing = (symbol, displayName, exchangeName, assetCurrency) =>
   ({ symbol, displayName, exchangeName, assetCurrency, assetClass: "Equity" });
 
+test("international overviews retain issuer scope, currency, dates and distinct annual observations", () => {
+  const { describe, resolve, archive, coverage } = globalThis.PortfolioResearch;
+  const { reports } = globalThis.PortfolioIssuerLinks;
+  assert.equal(new Set(reports.map(r => r.symbol)).size, reports.length);
+  for (const report of reports) {
+    const row = listing(report.symbol, report.name, report.exchange, report.quote);
+    const info = coverage(row);
+    assert.equal(info.provider, "Issuer overview");
+    assert.equal(info.issuerOnly, true);
+    assert.equal(info.comparable, false);
+    assert.equal(info.currency, report.currency);
+    assert.equal(info.date, describe(row).asOf);
+    assert.equal(describe(row).confirmed, false);
+    assert.equal(resolve(row), null);
+    assert.equal(archive(row), null);
+    assert.equal(new URL(report.source).protocol, "https:");
+    assert.ok([5, 10].includes(info.years));
+    for (const [i, item] of info.history.entries()) {
+      const days = (Date.parse(item.end) - Date.parse(item.start)) / 86400000 + 1;
+      assert.ok([364, 365, 366, 371].includes(days));
+      if (i) assert.equal(Date.parse(item.start) - Date.parse(info.history[i - 1].end), 86400000);
+      assert.ok(Object.values(item.amounts).every(Number.isFinite));
+      assert.ok(Object.isFrozen(item.amounts));
+    }
+    for (const patch of [{ symbol: row.symbol.toLowerCase() }, { exchangeName: "NYSE" }, { assetCurrency: "USD" },
+      { assetClass: "ETF" }, { displayName: row.displayName + " ADR" }, { cik: 1 }, { fieldReasons: { displayName: "Conflict" } }]) {
+      const other = { ...row, ...patch };
+      assert.equal(coverage(other).date, null);
+      assert.equal(describe(other).asOf, null);
+    }
+  }
+  const csl = coverage(listing("CSL.ASX", "CSL Limited", "Sydney", "AUD"));
+  assert.equal(csl.currency, "USD");
+  assert.ok(!csl.metrics.includes("revenue"));
+  const cba = coverage(listing("CBA.ASX", "Commonwealth Bank of Australia", "Sydney", "AUD"));
+  for (const { amounts } of cba.history) assert.ok(amounts.assets > amounts.liabilities && !("revenue" in amounts));
+  const adidas = coverage(listing("ADS.DE", "Adidas AG", "FRA", "EUR"));
+  assert.equal(adidas.history.find(r => r.end === "2023-12-31").amounts.net, -58);
+});
+
 test("external listings identify only the issuer and the archive reporting basis", () => {
   for (const [row, key, cik, currency, taxonomy] of [
     [listing("BHP.ASX", "BHP Group Limited", "Sydney", "AUD"), "BHP", 811809, "USD", "ifrs-full"],
@@ -18,7 +58,10 @@ test("external listings identify only the issuer and the archive reporting basis
     [listing("NOVN.ZU", "Novartis AG", "SIX", "CHF"), "NVS", 1114448, "USD", "ifrs-full"],
     [listing("GSK.L", "GlaxoSmithKline", "LSE", "GBX"), "GSK", 1131399, "GBP", "ifrs-full"],
     [listing("AZN.ST", "AstraZeneca PLC", "Stockholm  Stock Exchange", "SEK"), "AZN", 901832, "USD", "ifrs-full"],
-    [listing("9988.HK", "Alibaba Group Holding Ltd (Hong Kong)", "Hong Kong Exchanges", "HKD"), "BABA", 1577552, "CNY", "us-gaap"]
+    [listing("9988.HK", "Alibaba Group Holding Ltd (Hong Kong)", "Hong Kong Exchanges", "HKD"), "BABA", 1577552, "CNY", "us-gaap"],
+    [listing("WBC.ASX", "Westpac Banking Corporation", "Sydney", "AUD"), "WEBNF", 719245, "AUD", "ifrs-full"],
+    [listing("9888.HK", "Baidu Inc", "Hong Kong Exchanges", "HKD"), "BAIDF", 1329099, "CNY", "us-gaap"],
+    [listing("PSON.L", "Pearson", "LSE", "GBX"), "PSO", 938323, "GBP", "ifrs-full"]
   ]) {
     const link = match(row);
     assert.deepEqual([link.symbol, link.cik, link.currency, link.taxonomy], [key, cik, currency, taxonomy]);

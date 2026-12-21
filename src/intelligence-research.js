@@ -14,9 +14,10 @@
   const today = () => new Date().toISOString().slice(0, 10);
   let selections = new WeakMap();
   let filings = new Map(), request = null, refreshMessage = "", activeControl;
+  let secRetryAt = 0;
   let retained = false, secondary = new Map(), secondaryRetained = false;
   let archives = new Map(), foreignListings = new Map(), archiveRequest, archiveUpdate;
-  let archiveRetained = false, archiveMessage = "59 MB · fixed 20 Dec 2026 edition · use US filings for listing matches.";
+  let archiveRetained = false, archiveMessage = "Fixed 20 Dec 2026 edition · reuses a verified local copy or saves 59 MB of public data. Use US filings for listing matches.";
   const annualAmounts = ["net", "operating", "revenue", "gross", "cashFlow", "capex", "dividends",
     "buybacks", "assets", "liabilities", "currentAssets", "currentLiabilities", "cash", "equity"];
   function filingReport(report, year) {
@@ -128,6 +129,7 @@
       if (request) return;
       const active = new AbortController();
       request = active;
+      const requestedAt = Date.now();
       run.setAttribute("aria-disabled", "true");
       status.textContent = "Loading SEC frames and JANalytics…";
       const [sec, market] = await Promise.all([
@@ -147,8 +149,14 @@
         return count.toLocaleString("en-AU") + (count === 1 ? " listing" : " listings") +
           (result.data.missing ? " · partial" : "") + " · fetched " + result.data.receivedAt.slice(0, 10);
       };
+      // The server enforces provider backoff. A click can still refresh
+      // JANalytics without moving an existing SEC suggestion forward.
+      if (sec.status === 429 && requestedAt >= secRetryAt) secRetryAt = Date.now() + 600000;
+      if (sec.index) secRetryAt = 0;
       const first = sec.index ? "SEC " + sec.data.year + " · " + received(sec) :
-        (sec.status === 429 ? "SEC access limited. Wait at least ten minutes." :
+        (sec.status === 429 ? "SEC access limited. Suggested retry after " +
+          new Date(Math.ceil(secRetryAt / 1000) * 1000).toISOString().slice(0, 19).replace("T", " ") +
+          " UTC. Minimum local wait of 10 minutes. The provider may require longer." :
           sec.status === 403 ? "SEC access denied. Check request identification." : "SEC unavailable. Retry later.") +
         (retained ? " Earlier filings retained." : "");
       const other = market.index ? "JANalytics · " + received(market) :
@@ -177,6 +185,11 @@
   const archivePin = "52ffbbfad9272e6c35fd0e93053b8854033a2384";
   function archiveRecords(data) {
     const at = Date.parse(data?.receivedAt);
+    if (data?.storage !== undefined || data?.downloadedAt !== undefined) {
+      const download = Date.parse(data.downloadedAt);
+      if (!["reused", "saved", "memory"].includes(data.storage) || !(download <= at) ||
+          new Date(download).toISOString() !== data.downloadedAt) throw new Error();
+    }
     if (data?.source !== "ZanderL1337" || data.revision !== archivePin || !Number.isFinite(at) ||
         at > Date.now() || new Date(at).toISOString() !== data.receivedAt ||
         !Array.isArray(data.rows) || !data.rows.length || data.rows.length > 12000) throw new Error();
@@ -211,12 +224,19 @@
         const sizes = Object.values(amounts).map(Math.abs);
         if (sizes.some(v => v >= 1000) && sizes.some(v => v > 0 && v < 0.01)) throw new Error();
         const filing = "https://www.sec.gov/Archives/edgar/data/" + cik + "/" + accession.replaceAll("-", "") + "/" + accession + "-index.html";
-        return { start, end, amounts, filed, fetched, form: item.form, revenueTag, filing };
+        return { start, end, amounts, filed, fetched, form: item.form, accession, revenueTag, filing };
       });
       index.set(symbol, { symbol, name, cik, currency, taxonomy, form, period: periods.at(-1).end,
         history: periods, receivedAt: data.receivedAt });
     }
     return index;
+  }
+
+  function archiveStorage({ receivedAt, downloadedAt, storage }) {
+    const date = " · read " + receivedAt.slice(0, 10);
+    if (!storage) return date;
+    const mode = { reused: "reused verified copy · 59 MB", saved: "saved verified copy · 59 MB", memory: "memory only" };
+    return date + " · " + mode[storage] + " · downloaded " + downloadedAt.slice(0, 10);
   }
 
   function archiveControl(root, refresh) {
@@ -235,18 +255,22 @@
       if (result.index) archives = result.index;
       archiveRetained = !result.index && archives.size > 0;
       archiveMessage = result.index ?
-        "ZanderL1337 · " + archives.size.toLocaleString("en-AU") + " public histories · 20 Dec 2026 edition · read " + result.data.receivedAt.slice(0, 10) :
+        "ZanderL1337 · " + archives.size.toLocaleString("en-AU") + " public histories · 20 Dec 2026 edition" + archiveStorage(result.data) :
         (result.status === 429 ? "Archive rate limited." : "Archive unavailable.") + (archiveRetained ? " Earlier tags retained." : "");
       archiveRequest = null;
       archiveUpdate?.();
     });
+    const help = element("details");
+    help.append(element("summary", "About archive storage"),
+      note("Refresh reads the same edition throughout this session. Only verified public filing data is cached on disk, without your holdings. The download date is separate from filing dates."),
+      note("To force a new download of this edition, quit Yogi OS and Dashboard, remove ~/.etoro-dashboard-public/annual.bin and refresh after restarting."));
     run.setAttribute("aria-disabled", String(Boolean(archiveRequest)));
     archiveUpdate = () => {
       run.setAttribute("aria-disabled", "false");
       status.textContent = archiveMessage;
       refresh("filings");
     };
-    box.append(run, status);
+    box.append(run, status, help);
     root.append(box);
     return run;
   }
@@ -267,8 +291,12 @@
     if (!item) return null;
     const foreign = foreignListings.get(row.symbol);
     const known = resolve(row) ?? foreign;
+    // The directory omits the apostrophe. Only the reviewed Nasdaq tuple
+    // can corroborate this literal archive name against the public label.
+    const alternate = row.symbol === "DPZ" && item.name === "Domino’s Pizza, Inc." &&
+      globalThis.PortfolioIssuerLinks?.secondaryAlias?.(row, known);
     if (!known || known.cik !== item.cik || !matchesExchange(row, known) || !compatible(row, known) ||
-        !issuer(item.name) || issuer(item.name) !== issuer(known.name.replace(/ · Class [A-Z]$/, "")) ||
+        !issuer(item.name) || (!alternate && issuer(item.name) !== issuer(known.name.replace(/ · Class [A-Z]$/, ""))) ||
         (foreign?.form ?? "10-K") !== item.form ||
         (foreign && (foreign.cik !== item.cik || !compatible(row, foreign)))) return null;
     return { ...item, issuerOnly: !!foreign, retained: archiveRetained || ((known.secondary || !!foreign) && secondaryRetained) ||
@@ -297,8 +325,20 @@
 
   // Evidence dates are the publication/period dates, never retrieval clocks.
   // Do not synthesize a longer run by stitching together different providers.
+  function overviewFor(row) {
+    const item = globalThis.PortfolioIssuerLinks?.annual?.(row);
+    if (!item || candidate(row) || selections.has(row) || listing(row)?.conflict ||
+        foreignListings.has(row.symbol) || archives.has(row.symbol)) return null;
+    const association = globalThis.PortfolioIssuerLinks.match(row);
+    if (association && archives.has(association.symbol) && !archive(row)) return null;
+    return item;
+  }
   function coverage(row) {
     const rec = resolve(row);
+    const report = !rec && overviewFor(row);
+    if (report) return { provider: "Issuer overview", issuerOnly: true, comparable: false, currency: report.currency,
+      years: report.history.length, history: report.history, overview: report, performanceYears: 0, manual: false,
+      metrics: Object.keys(report.history.at(-1).amounts), date: report.period, retained: false };
     if (!rec) return { provider: null, years: 0, performanceYears: 0, metrics: [], manual: false, date: null, retained: false };
     if (rec.secondary) return { provider: "JANalytics", years: 0, performanceYears: 0,
       metrics: Object.keys(rec.facts).filter(key => rec.facts[key].end === rec.asOf), manual: false,
@@ -338,7 +378,8 @@
     const aliases = {
       AMZN: ["AMAZON"], CRM: ["SALESFORCE COM"], JPM: ["JPMORGAN CHASE AND"],
       ETH: ["ETHER", "ETHEREUM"], QQQ: ["INVESCO QQQ", "INVESCO QQQ TRUST"],
-      SPY: ["SPDR S AND P 500 ETF TRUST"]
+      SPY: ["SPDR S AND P 500 ETF TRUST"], VTI: ["VANGUARD TOTAL STOCK MARKET ETF"],
+      XLK: ["TECHNOLOGY SELECT SECTOR SPDR FUND", "TECHNOLOGY SELECT SECTOR SPDR ETF"]
     };
     return aliases[record.symbol]?.includes(name) === true;
   }
@@ -426,9 +467,12 @@
   function resolve(row) {
     if (listing(row)?.conflict) return null;
     const selected = selections.get(row);
-    if (selected) return selected.frame ? filings.get(row.symbol) : selected;
+    // Only issuer-file assertions and native-token identities are manual.
+    // Never restore a listed security from a prior confirmation.
+    if (selected?.local || selected?.assetClass === "Crypto") return selected;
     const record = candidate(row);
     return record && row.assetClass === record.assetClass && row.assetCurrency === "USD" &&
+      !["assetClass", "assetCurrency", "exchangeName", "displayName", "cik"].some(key => row.fieldReasons?.[key]) &&
       matchesExchange(row, record) ? record : null;
   }
   function constituents(record) {
@@ -443,7 +487,10 @@
     });
   }
   function describe(row) {
-    return observation(resolve(row), row);
+    const info = observation(resolve(row), row);
+    const report = overviewFor(row);
+    return !report ? info : { ...info, asOf: report.period, geography: report.geography,
+      summary: "Issuer only · " + report.history.length + " FY in " + report.currency };
   }
   function observation(rec, row) {
     const output = {
@@ -458,7 +505,7 @@
       }
       const match = candidate(row), history = archive(row);
       output.summary = history ? "Issuer archive tags through " + history.period :
-        match ? "Confirm identity in Research" : "No matched publication";
+        match?.assetClass === "Crypto" ? "Confirm identity in Research" : match ? "Identity unavailable" : "No matched publication";
       return output;
     }
     const upcoming = rec.event && rec.event.date >= today();
@@ -672,6 +719,20 @@
     root.append(panel);
   }
 
+  function averageReturns(current, prior) {
+    if (!prior || !current?.filing || current.filing !== prior.filing ||
+        day(prior.end) + 1 !== day(current.start)) return {};
+    const duration = day(current.end) - day(current.start);
+    if (!(duration >= 360 && duration <= 371)) return {};
+    function percentOfAverage(key) {
+      const start = prior.amounts[key], end = current.amounts[key];
+      if (!(Number.isFinite(start) && start > 0 && Number.isFinite(end) && end > 0)) return null;
+      const value = ratio(current.amounts.net, (start + end) / 2);
+      return value !== null && Number.isFinite(value * 100) ? value * 100 : null;
+    }
+    return { averageROA: percentOfAverage("assets"), averageROE: percentOfAverage("equity") };
+  }
+
   function equityDetails(root, rec) {
     const derived = comparable(rec);
     const valuesFor = data => derived ? metrics(data) : data;
@@ -687,7 +748,9 @@
       ["Operating cash flow", "cashFlow"], ["Capital spending", "capex"], ["Free cash flow proxy", "free"],
       ["Free cash flow margin", "freeMargin", "%"], ["Cash and equivalents", "cash"],
       ["Shareholders’ equity", "equity"], ["Liabilities / assets", "liabilitiesToAssets", "%"], ["Net debt", "netDebt"],
-      ["Assets", "assets"], ["Total liabilities", "liabilities"], ["Net income / closing assets", "assetReturn", "%"], ["Current assets", "currentAssets"],
+      ["Assets", "assets"], ["Total liabilities", "liabilities"],
+      ["ROA · average assets", "averageROA", "%"], ["ROE · average equity", "averageROE", "%"],
+      ["Net income / closing assets", "assetReturn", "%"], ["Current assets", "currentAssets"],
       ["Current liabilities", "currentLiabilities"], ["Working capital", "workingCapital"], ["Current ratio", "currentRatio", "×"],
       ["Operating cash / net income", "cashConversion", "×"], ["Net income / closing equity", "returnOnEquity", "%"],
       ["Borrowings", "debt"], ["Borrowings / equity", "debtToEquity", "×"], ["Dividend payout", "payout", "%"],
@@ -698,26 +761,36 @@
     if (rec.frame || rec.local) {
       root.append(note("Revenue tags may cover only part of company revenue. Industry, revenue scope and revision comparability are unverified. Growth, margins and cash-flow proxies are withheld."));
     }
-    const periods = rec.history?.map(item => ({ end: item.end, values: valuesFor(item.amounts) })) ??
+    const periods = rec.history?.map((item, i, history) => ({ end: item.end,
+      values: derived ? { ...valuesFor(item.amounts), ...averageReturns(item, history[i - 1]) } : item.amounts })) ??
       [{ end: rec.previous ?? "Prior unavailable", values: before }, { end: rec.period, values: now }];
     table(root, annualLabel + " · US GAAP inputs · USD millions unless shown",
       ["Measure", ...periods.map(period => period.end), ...(derived ? ["Latest YoY"] : [])],
       rows.filter(([, key]) => periods.some(period => Number.isFinite(period.values[key]))).map(([name, key, unit]) => {
         const display = value => Number.isFinite(value) ? number(value, unit ? 2 : 6) + (unit ?? "") : "—";
         if (!derived) return [name, ...periods.map(period => display(period.values[key]))];
-        const delta = unit === "%" && Number.isFinite(now[key]) && Number.isFinite(before[key]) ?
-          number(now[key] - before[key]) + " pp" : pct(change(now[key], before[key]));
+        const current = periods.at(-1).values[key], prior = periods.at(-2)?.values[key];
+        const delta = unit === "%" && Number.isFinite(current) && Number.isFinite(prior) ?
+          number(current - prior) + " pp" : pct(change(current, prior));
         return [name, ...periods.map(period => display(period.values[key])), delta];
       }));
+    if (rec.valuation) {
+      const [first, last] = rec.valuation;
+      table(root, "Historical valuation · two fiscal year ends", ["Last trading day", "USD close", "FY diluted EPS · USD", "P/E"],
+        rec.valuation.map(([date, price, eps]) => [date, number(price), number(eps), number(ratio(price, eps)) + "×"]));
+      root.append(note("Close changed " + pct(change(last[1], first[1])) + " and annual EPS changed " + pct(change(last[2], first[2])) +
+        ". Retrospective P/E = fiscal close divided by same-year diluted GAAP earnings published later. Two observations cannot establish a typical multiple or a valuation signal."));
+      if (rec.insider) root.append(element("p", rec.insider), note("One Form 4 sample, excluding other transaction codes. No inference about motive, net insider activity or later amendments."));
+    }
     if (!derived) {
-      if (rec.sector === "Financials") root.append(note("Financial services • reported figures only. Sector-specific ratios require separately verified inputs."));
+      if (rec.sector === "Financials") root.append(note("Financial services • sector-specific ratios require separately verified inputs."));
       return;
     }
     const formulas = element("details");
     formulas.append(element("summary", "Metric definitions and gaps"));
     root.append(formulas);
     formulas.append(note("Missing fields are omitted. Bars compare years within each measure. Change = current / positive prior − 1. Margin and return changes use percentage points (pp). Margins divide profit by revenue. Current ratio divides current assets by current liabilities. Dashes mean missing, conflicting or undefined."));
-    formulas.append(note("CAGR = (last / first) raised to 1 / annual intervals, less 1. Annual intervals follow fiscal years and may differ in length. Growth requires positive comparable inputs throughout. Assets and equity are closing balances. Net debt is reported borrowings less cash and equivalents."));
+    formulas.append(note("CAGR = (last / first) raised to 1 / annual intervals, less 1. Annual intervals follow fiscal years and may differ in length. Growth requires positive comparable inputs throughout. Assets and equity are closing balances. Average ROA and ROE divide annual net income by the mean of positive opening and closing balances from one filing. Net debt is reported borrowings less cash and equivalents."));
     formulas.append(note("Working capital subtracts current liabilities from current assets. Cash conversion and dividend payout divide operating cash and dividends respectively by positive net income. Changes in diluted shares can reflect issuance, awards or buybacks. Equity ratios require positive reported closing equity."));
     formulas.append(note("Free cash flow proxy = operating cash flow less property and equipment purchases. Borrowings sum current and long-term debt plus reported commercial paper. Outflows shown as magnitudes. Diluted shares are annual weighted averages. Historical dividend coverage does not establish sustainability."));
     if (rec.history?.some(item => item.filing !== rec.filing) && !rec.frame) {
@@ -725,14 +798,6 @@
     }
     if (rec.symbol === "NVDA") root.append(note("NVIDIA’s investment outflow includes intangible purchases. Its proxy differs from a pure equipment basis."));
     if (rec.symbol === "AAPL") root.append(note("Apple’s dividend outflow includes dividend equivalents."));
-    if (rec.valuation) {
-      const [first, last] = rec.valuation;
-      table(root, "Historical valuation · two fiscal year ends", ["Last trading day", "USD close", "FY diluted EPS · USD", "P/E"],
-        rec.valuation.map(([date, price, eps]) => [date, number(price), number(eps), number(ratio(price, eps)) + "×"]));
-      root.append(note("Close changed " + pct(change(last[1], first[1])) + " and annual EPS changed " + pct(change(last[2], first[2])) +
-        ". Retrospective P/E = fiscal close divided by same-year diluted GAAP earnings published later. Two observations cannot establish a typical multiple or a valuation signal."));
-      root.append(element("p", rec.insider), note("One Form 4 sample, excluding other transaction codes. No inference about motive, net insider activity or later amendments."));
-    }
     if (rec.valuation) {
       const details = element("details");
       details.append(element("summary", "Compare reported technology results"));
@@ -755,6 +820,7 @@
     root.append(element("p", "Tracks " + rec.benchmark + " • " + rec.segment + ". Annual expense ratio " + rec.fee + "%. Distributions • " + (rec.distributions ?? "frequency unverified") + "."));
     table(root, "Issuer disclosure · " + rec.asOf, ["Fund measure", "Reported or calculated"], [
       ["Holdings / stocks", number(rec.count)], ["Technology weight", pct(rec.tech)],
+      ...(rec.assetsMillion ? [["ETF net assets · USD m", number(rec.assetsMillion)]] : []),
       ["1-year NAV total return · USD", pct(rec.nav)], ["1-year benchmark · USD", pct(rec.index)],
       ["Tracking difference (NAV minus index)", number(rec.nav - rec.index) + " pp"],
       ["Historical issuer P/E", rec.pe ? rec.pe + "×" : "—"]
@@ -763,10 +829,24 @@
       const panel = element("details");
       panel.append(element("summary", "Fund returns · 5 years annualised " + pct(rec.annualized.find(([years]) => years === 5)?.[1]) + " in USD"));
       const comparison = (caption, period, rows) => table(panel, caption,
-        [period, "NAV", rec.benchmark, "NAV less index"],
+        [period, "NAV", rec.returnIndex ?? rec.benchmark, "NAV less index"],
         rows.map(([label, nav, index]) => [String(label), pct(nav), pct(index), number(nav - index) + " pp"]));
       comparison("Annualised total returns · USD · to " + rec.asOf, "Years", rec.annualized);
       if (rec.calendar) comparison("Calendar year returns · USD", "Year", rec.calendar);
+      if (rec.marketAnnualized) {
+        table(panel, "Market value total returns · USD · to " + rec.asOf, ["Years", "Annualised"],
+          Object.entries(rec.marketAnnualized).map(([years, rate]) => [years, pct(rate)]));
+        panel.append(note(rec.marketBasis));
+      }
+      if (rec.highlights) {
+        const { end, nav, paid, returns, adjustment, url } = rec.highlights;
+        table(panel, "Financial highlights · USD per share", ["Fiscal end", "Opening NAV", "Closing NAV", "Distributions", "NAV total return"],
+          returns.map((value, i) => [String(Number(end.slice(0, 4)) - returns.length + i + 1) + end.slice(4),
+            number(nav[i]), number(nav[i + 1]), number(paid[i], 3), pct(value)]));
+        panel.append(note("Distributions are annual amounts. The issuer total return includes reinvestment. " + (adjustment ?? "")));
+        link(panel, "Vanguard prospectus · financial highlights to " + end, url);
+      }
+      globalThis.PortfolioHistory?.fundPanel?.(panel, rec);
       panel.append(note("NAV measures the fund’s net asset value per share. Exchange-traded returns can differ. Annualised periods overlap. Differences use rounded issuer figures."));
       link(panel, "Return tables · issuer fact sheet " + rec.asOf + " · URL may roll forward", rec.url);
       root.append(panel);
@@ -774,7 +854,7 @@
     if (rec.pe) root.append(note("iShares uses trailing 12-month earnings, excludes losses and extraordinary items and caps multiples at 60. No valuation percentile from one observation."));
     table(root, "Ten largest disclosed positions · partial coverage", ["Company / class", "Fund weight"],
       Object.entries(rec.weights).map(([symbol, weight]) => [symbol, pct(weight)]));
-    root.append(note(rec.weights.Alphabet ? "Alphabet is disclosed as one company." :
+    if (rec.weights.Alphabet || (rec.weights.GOOGL && rec.weights.GOOG)) root.append(note(rec.weights.Alphabet ? "Alphabet is disclosed as one company." :
       "Overlap combines Alphabet class A (GOOGL) and class C (GOOG) into " + pct((rec.weights.GOOGL + rec.weights.GOOG)) + " at company level."));
     root.append(note("Top positions only. Totals use rounded line items. Sector conventions and rounding differ by issuer. The target market does not capture revenue geography. Full holdings, regional weights and distribution sustainability are unavailable."));
   }
@@ -830,12 +910,12 @@
           rec.filing.slice(0, rec.filing.lastIndexOf("/") + 1) + index + "-index." + (rec.cik === 1652044 ? "html" : "htm"));
       }
       if (rec.release) link(panel, "Issuer results · " + rec.asOf, rec.release);
-      for (const [date, , , url] of rec.valuation ?? []) link(panel, "Proxy disclosure · close on " + date, url);
+      for (const [date, , , url] of rec.valuation ?? []) link(panel, "Issuer disclosure · close on " + date, url);
       if (rec.form4) link(panel, "SEC Form 4 · signed " + rec.signed4, rec.form4);
     }
     if (rec.assetClass === "ETF") {
       link(panel, "Issuer fund disclosure · " + rec.asOf + " · URL may roll forward", rec.url);
-      if (rec.profile) link(panel, "Issuer product page · checked " + checked, rec.profile);
+      if (rec.profile) link(panel, "Issuer product page · checked " + (rec.checked ?? checked), rec.profile);
     }
     if (rec.assetClass === "Crypto") {
       link(panel, "Supply and risks · trust 10-K to 31 Dec 2025", rec.annual);
@@ -957,6 +1037,169 @@
     sources(article, rec);
   }
 
+  // Reviewed pairs in USD millions, keyed by both filing accessions. A change
+  // in either amount or vintage must be investigated afresh. Archive tags
+  // and the issuer series always stay distinct, even where they agree.
+  const reviews = [
+    ["AMD", 2488, "2025-12-27", "000000248826000018", "0000002488-26-000018", {
+      cashFlow: [6493, 7709, "continuing"]
+    }],
+    ["ANET", 1596532, "2023-12-31", "000159653226000013", "0001596532-24-000043", {
+      revenue: [5860.2, 5860.168, "precision"],
+      operating: [2257.3, 2257.249, "vintage"],
+      net: [2087.3, 2087.321, "precision"],
+      cashFlow: [2034, 2034.014, "precision"]
+    }],
+    ["ANET", 1596532, "2024-12-31", "000159653226000013", "0001596532-25-000028", {
+      revenue: [7003.1, 7003.146, "precision"],
+      operating: [2944.6, 2944.616, "precision"],
+      net: [2852.1, 2852.054, "precision"],
+      assets: [14043.9, 14043.921, "precision"],
+      liabilities: [4049.1, 4049.114, "precision"],
+      cashFlow: [3708.2, 3708.235, "precision"]
+    }],
+    ["LLY", 59478, "2021-12-31", "000005947824000065", "0000059478-22-000068", {
+      cashFlow: [7365.9, 7260.7, "reclassification"]
+    }],
+    ["LLY", 59478, "2022-12-31", "000005947824000065", "0000059478-23-000082", {
+      cashFlow: [7585.7, 7084.4, "reclassification"]
+    }],
+    ["LLY", 59478, "2023-12-31", "000005947826000013", "0000059478-24-000065", {
+      revenue: [34124, 34124.1, "precision"],
+      net: [5240, 5240.4, "precision"],
+      cashFlow: [4240, 4240.1, "precision"]
+    }],
+    ["LLY", 59478, "2024-12-31", "000005947826000013", "0000059478-25-000067", {
+      revenue: [45043, 45042.7, "precision"],
+      cashFlow: [8818, 8817.9, "precision"]
+    }],
+    ["TSLA", 1318605, "2023-12-31", "000162828026003952", "0001628280-24-002390", {
+      net: [14974, 14997, "attribution"]
+    }],
+    ["TSLA", 1318605, "2024-12-31", "000162828026003952", "0001628280-25-003063", {
+      net: [7153, 7091, "attribution"]
+    }],
+    ["TSLA", 1318605, "2025-12-31", "000162828026003952", "0001628280-26-003952", {
+      net: [3855, 3794, "attribution"]
+    }],
+    ["PLTR", 1321655, "2022-12-31", "000132165524000022", "0001321655-23-000011", {
+      net: [-371.094, -373.705, "attribution"]
+    }],
+    ["PLTR", 1321655, "2023-12-31", "000132165526000011", "0001321655-24-000022", {
+      net: [217.375, 209.825, "attribution"]
+    }],
+    ["PLTR", 1321655, "2024-12-31", "000132165526000011", "0001321655-25-000022", {
+      net: [467.918, 462.19, "attribution"]
+    }],
+    ["PLTR", 1321655, "2025-12-31", "000132165526000011", "0001321655-26-000011", {
+      net: [1634.644, 1625.033, "attribution"]
+    }],
+    ["COST", 909832, "2022-08-28", "000090983224000049", "0000909832-22-000021", {
+      net: [5915, 5844, "attribution"]
+    }],
+    ["WMT", 104169, "2022-01-31", "000010416924000056", "0000104169-22-000012", {
+      revenue: [572754, 567762, "sales"],
+      net: [13940, 13673, "attribution"]
+    }],
+    ["WMT", 104169, "2023-01-31", "000010416924000056", "0000104169-23-000020", {
+      revenue: [611289, 605881, "sales"],
+      net: [11292, 11680, "attribution"]
+    }],
+    ["WMT", 104169, "2024-01-31", "000010416926000055", "0000104169-24-000056", {
+      revenue: [648125, 642637, "sales"],
+      net: [16270, 15511, "attribution"]
+    }],
+    ["WMT", 104169, "2025-01-31", "000010416926000055", "0000104169-25-000021", {
+      revenue: [680985, 674538, "sales"],
+      net: [20157, 19436, "attribution"]
+    }],
+    ["WMT", 104169, "2026-01-31", "000010416926000055", "0000104169-26-000055", {
+      revenue: [713163, 706413, "sales"],
+      net: [22270, 21893, "attribution"]
+    }]
+  ];
+  const reasons = {
+    sales: ["Sales basis", "The archive uses net sales. Walmart adds membership and other income to total revenue."],
+    attribution: ["Ownership", "The report includes non-controlling interests. The archive uses the amount attributable to the parent or common shareholders."],
+    continuing: ["Operations", "AMD’s continuing operations exclude USD 1,216m of operating cash from discontinued operations included in the archive."],
+    reclassification: ["Reclassified", "Lilly’s 2023 filing moved development milestones into investing cash flows. Operating cash rose USD 105.2m for 2021 and USD 501.3m for 2022."],
+    precision: ["Precision", "The earlier figure agrees when rounded to the later report’s precision."],
+    vintage: ["Unresolved", "Arista’s later comparative differs by USD 0.051m, more than ordinary rounding explains."],
+    unknown: ["Review", "The cause is unverified. Check scope, dates, units and revisions."],
+    scale: ["Check scale", "These values differ by at least 1,000 times. Check the source units before use. No multiplier applied."]
+  };
+
+  function sameIssuer(rec, primary) {
+    return rec?.form === "10-K" && rec.taxonomy === "us-gaap" && rec.currency === "USD" && !rec.issuerOnly &&
+      primary?.assetClass === "Equity" && primary.symbol === rec.symbol && Number.isSafeInteger(rec.cik) &&
+      rec.cik > 0 && primary.cik === rec.cik;
+  }
+  function exactAnnualPairs(rec, primary) {
+    if (!sameIssuer(rec, primary) || rec.retained || !primary.thesis || !comparable(primary) || primary.secondary ||
+        !primary.history || primary.history.length < 5 || rec.history.length < 5) return false;
+    const recent = rec.history.slice(-5);
+    return primary.history.slice(-5).every(({ start, end, amounts }, i) => {
+      const item = recent[i], duration = day(end) - day(start);
+      return item.start === start && item.end === end && duration >= 360 && duration <= 371 &&
+        (!i || day(start) === day(recent[i - 1].end) + 1) &&
+        ["revenue", "net"].every(key => Number.isFinite(amounts[key]) && amounts[key] === item.amounts[key]);
+    });
+  }
+  function archiveDifferences(rec, primary) {
+    if (!sameIssuer(rec, primary)) return [];
+    const differences = [];
+    for (const item of rec.history) {
+      const { start, end, amounts, accession, filing } = item;
+      const report = primary.history?.find(row => row.end === end);
+      const review = report && !primary.frame && !primary.local && !primary.secondary && report.start === start &&
+        item.form === "10-K" && archivePin === "52ffbbfad9272e6c35fd0e93053b8854033a2384" &&
+        reviews.find(([symbol, cik, date, source, tag]) => rec.symbol === symbol && rec.cik === cik && date === end &&
+          accession === tag && report.filing?.includes("/" + cik + "/" + source + "/"));
+      for (const [key, value] of Object.entries(amounts)) {
+        const fact = primary.secondary ? primary.facts[key] : null;
+        const reference = fact?.end === end ? fact.value : report?.amounts[key];
+        if (!Number.isFinite(reference) || !Number.isFinite(value) || reference === value) continue;
+        const pair = review?.[5]?.[key];
+        const tag = rec.symbol === "LLY" ? "Revenues" : "RevenueFromContractWithCustomerExcludingAssessedTax";
+        const scale = Math.min(Math.abs(value), Math.abs(reference));
+        let reason = "unknown";
+        if (pair && pair[0] === reference && pair[1] === value && (key !== "revenue" || item.revenueTag === tag)) reason = pair[2];
+        else if (primary.secondary && scale > 0 && Math.max(Math.abs(value), Math.abs(reference)) >= 1000 * scale) reason = "scale";
+        differences.push({ end, key, reference, value, reason, filing, report: report?.filing });
+      }
+    }
+    return differences;
+  }
+
+  function reconciliation(detail, rec, primary, names) {
+    if (exactAnnualPairs(rec, primary)) {
+      detail.append(note("Exact five-year cross-check · revenue and net income match for the same five fiscal periods. This checks two amounts only. Both sources draw on filings and business scope may change."));
+    }
+    const differences = archiveDifferences(rec, primary);
+    if (!differences.length) return;
+    const panel = element("details");
+    panel.append(element("summary", "Review " + differences.length + (differences.length === 1 ? " difference" : " differences") + " · USD millions"));
+    const label = primary.secondary ? "JANalytics" : primary.frame ? "SEC frame" : "Issuer";
+    table(panel, "Same period end · separate observations", ["Period and measure", label, "Archive", "Reason"],
+      differences.map(({ end, key, reference, value, reason }) =>
+        [end + " · " + names[key], number(reference, 6), number(value, 6), reasons[reason][0]]));
+    for (const reason of new Set(differences.map(row => row.reason))) panel.append(note(reasons[reason][1]));
+    const documents = element("details");
+    documents.append(element("summary", "Compare source documents"));
+    const seen = new Set();
+    for (const { end, report, filing } of differences) {
+      if (report && !seen.has(report)) {
+        link(documents, label + " · includes " + end, report);
+        seen.add(report);
+      }
+      if (!seen.has(filing)) link(documents, "Archive filing · " + end, filing);
+      seen.add(filing);
+    }
+    if (primary.secondary) link(documents, "JANalytics · individual accessions unavailable", "https://github.com/JANalytics/us-stock-universe");
+    panel.append(documents);
+    detail.append(panel);
+  }
+
   function archiveDetails(root, rec, primary) {
     const { name, symbol, currency, taxonomy } = rec;
     const history = [...rec.history].reverse();
@@ -974,16 +1217,7 @@
     const names = { revenue: "Revenue tag", gross: "Gross profit", operating: "Operating profit",
       net: taxonomy === "us-gaap" ? "Net income tag" : "Profit or loss", cashFlow: "Operating cash flow",
       assets: "Assets", liabilities: "Liabilities" };
-    const differences = [];
-    if (primary && currency === "USD" && !rec.issuerOnly) for (const { end, amounts } of history) {
-      const known = primary.history?.find(item => item.end === end)?.amounts;
-      for (const [key, value] of Object.entries(amounts)) {
-        const previous = primary.secondary ? primary.facts[key] : null;
-        const reference = previous?.end === end ? previous.value : known?.[key];
-        if (Number.isFinite(reference) && reference !== value) differences.push(end + " · " + names[key]);
-      }
-    }
-    if (differences.length) detail.append(note("Differences from the separate report may reflect scope, precision or revisions. Check before comparing. " + differences.join(" • ")));
+    reconciliation(detail, rec, primary, names);
     if (history.length > 4) detail.append(note("Newest first. On wide tables, scroll across or focus the table and use the arrow keys."));
     table(detail, basis + " · " + currency + " millions · reported tags",
       ["Measure", ...history.map(r => r.end)], Object.entries(names)
@@ -1032,7 +1266,11 @@
       matches.addEventListener("change", () => {
         output.replaceChildren();
         const item = items[matches.selectedIndex - 1];
-        if (item) archiveDetails(output, { ...item, retained: archiveRetained }).open = true;
+        if (item) {
+          const primary = records.find(rec => rec.symbol === item.symbol && rec.cik === item.cik &&
+            issuer(item.name) === issuer(rec.name.replace(/ · Class [A-Z]$/, "")));
+          archiveDetails(output, { ...item, retained: archiveRetained }, primary).open = true;
+        }
       });
       results.append(label, count, options, output);
       filter();
@@ -1043,19 +1281,45 @@
     root.append(panel);
   }
 
+  function issuerOverview(article, report) {
+    const { symbol, name, currency, scope, labels, period, published, standard } = report;
+    const history = [...report.history].reverse();
+    article.append(element("h4", name + " · " + history.length + " fiscal years"),
+      note("Issuer only · " + standard + " · " + currency + " millions. No security, ADR or price match."),
+      element("p", scope, "research-summary"));
+    if (day(today()) - day(period) > 365) article.append(note("The latest period ended more than one year ago."));
+    const names = { revenue: "Revenue", gross: "Gross profit", operating: "Operating profit", net: "Net profit",
+      cashFlow: "Operating cash flow", assets: "Assets", liabilities: "Liabilities", ...labels };
+    table(article, "Reported figures · " + currency + " millions", ["Measure", ...history.map(item => item.end)],
+      Object.keys(history[0].amounts).map(key => [names[key], ...history.map(item => number(item.amounts[key]))]));
+    const details = element("details");
+    details.append(element("summary", "Source, fiscal periods and limits"),
+      note("Selected figures from one retrospective publication. Scope, accounting changes and later restatements can affect comparability. Ratios and growth are withheld."),
+      note("Checked 2026-12-21 · " + (published ? "published " + published : "publication date unverified") +
+        " · filing dates unverified · no automatic updates."),
+      note(history.map(r => r.start + " to " + r.end).join(" · ")));
+    link(details, name + " · financial overview", report.source);
+    link(details, "Public instrument label", "https://www.etoro.com/markets/" + symbol.toLowerCase());
+    article.append(details);
+  }
+
   function library(root, refresh) {
     const panel = element("details", null, "research-brief research-library");
-    panel.append(element("summary", "Browse public research · " + records.length + " publications"));
+    const reports = globalThis.PortfolioIssuerLinks?.reports ?? [];
+    panel.append(element("summary", "Browse public research · " + (records.length + reports.length) + " publications"));
     panel.append(note("Independent reference library. Browsing does not link research to a holding or change the portfolio."));
     const label = element("label", "Public instrument ");
     const select = element("select");
     select.append(element("option", "Choose an instrument"));
     for (const record of records) select.append(element("option", record.symbol + " · " + record.name));
+    for (const item of reports) select.append(element("option", item.symbol + " · " + item.name + " · issuer overview"));
     label.append(select);
     const content = element("article");
     select.addEventListener("change", () => {
       content.replaceChildren();
       const rec = records[select.selectedIndex - 1];
+      const report = reports[select.selectedIndex - records.length - 1];
+      if (report) return issuerOverview(content, report);
       if (!rec) return;
       const info = observation(rec);
       content.append(element("h3", rec.name + " · " + rec.symbol),
@@ -1114,7 +1378,10 @@
     article.append(note("eToro " + (row.assetClass ?? "class unavailable") + " · " + (row.exchangeName ?? "venue unavailable") + " · " + (row.assetCurrency ?? "denomination unavailable") + ". External research is separate from account values."));
     const history = archive(row);
     if (history) archiveDetails(article, history, rec).open = !rec;
-    if (!rec && history) {
+    const report = overviewFor(row);
+    if (report) {
+      issuerOverview(article, report);
+    } else if (!rec && history) {
       article.append(note("Partial issuer history through " + history.period +
         ". Business research, comparable statements and valuation need separate evidence."));
     } else if (!rec) {
@@ -1122,9 +1389,9 @@
       article.append(element("p", reason ? info.summary + " · " + reason : info.summary));
       if (unresolvedSymbol(row)) {
         article.append(note("A verified symbol is required to link research. You can still browse the independent library."));
-      } else if (match && !listing(row)?.conflict && compatible(row, match)) {
+      } else if (match?.assetClass === "Crypto" && !listing(row)?.conflict && compatible(row, match)) {
         article.append(note("A symbol alone cannot verify this match. Confirm the underlying identity independently for this snapshot. This does not verify account settlement or ownership."));
-        const identity = match.name + " · " + (match.exchange ? match.exchange + " · USD " + (match.assetClass === "Equity" ? "common stock" : "ETF") : "native token");
+        const identity = match.name + " · native token";
         link(article, "Check candidate · " + identity, match.url ?? match.filing);
         article.append(button("Confirm " + identity, () => {
           if (!article.isConnected || listing(row)?.conflict || candidate(row) !== match || !compatible(row, match)) return;
@@ -1181,8 +1448,8 @@
   }
 
   globalThis.PortfolioResearch = Object.freeze({
-    describe, listing, render, library, metrics, compound, companyFacts, refreshControl, coverage,
-    resolve, comparable, sources, archive, archiveControl, conflictReason,
+    describe, listing, render, library, issuerOverview, metrics, compound, companyFacts, refreshControl, coverage,
+    resolve, comparable, sources, archive, archiveControl, conflictReason, exactAnnualPairs, archiveDifferences, averageReturns,
     status: () => ({ loading: Boolean(request), message: refreshMessage, retained: retained || secondaryRetained }),
     reset() {
       selections = new WeakMap();

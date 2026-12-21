@@ -1,7 +1,8 @@
-// Public SEC-derived archive. No eToro configuration, account inputs or disk cache.
+// Public SEC-derived archive. No eToro configuration, account inputs or caller-selected sources.
 // https://huggingface.co/datasets/ZanderL1337/financial-fundamentals
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
+import { filingCache } from "./filing-cache.mjs";
 
 const revision = "52ffbbfad9272e6c35fd0e93053b8854033a2384";
 const source = "https://huggingface.co/datasets/ZanderL1337/financial-fundamentals/resolve/" + revision + "/facts.parquet";
@@ -48,6 +49,16 @@ async function download(fetchImpl, now, signal) {
   }
   const metadata = await range(footer);
   const file = await range(annual);
+  return { file, metadata, downloadedAt: new Date(now()).toISOString() };
+}
+
+async function load(fetchImpl, now, signal, disk) {
+  const stored = await disk?.read(now());
+  signal.throwIfAborted();
+  const bytes = stored ?? await download(fetchImpl, now, signal);
+  signal.throwIfAborted();
+  const storage = stored ? "reused" : await disk?.write(bytes, signal) ? "saved" : "memory";
+  const { file, metadata, downloadedAt } = bytes;
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./filing-history-worker.mjs", import.meta.url), {
@@ -57,14 +68,15 @@ async function download(fetchImpl, now, signal) {
     signal.addEventListener("abort", () => void worker.terminate(), { once: true });
     worker.once("message", rows => {
       if (!rows?.length) return reject(unavailable());
-      resolve({ source: "ZanderL1337", revision, receivedAt: new Date(now()).toISOString(), rows });
+      resolve({ source: "ZanderL1337", revision, storage, downloadedAt, receivedAt: new Date(now()).toISOString(), rows });
     });
     worker.once("error", () => reject(unavailable()));
     worker.once("exit", () => reject(unavailable()));
   });
 }
 
-export function createFilingHistoryReader({ fetchImpl = fetch, now = Date.now, timeoutMs = 90000 } = {}) {
+export function createFilingHistoryReader({ fetchImpl = fetch, now = Date.now, timeoutMs = 90000, persist = false } = {}) {
+  const disk = persist ? filingCache({ source, revision, annual, footer }) : null;
   let cached, pending, next = 0, status;
   return async () => {
     if (cached) return cached; // immutable revision for this server process
@@ -75,7 +87,7 @@ export function createFilingHistoryReader({ fetchImpl = fetch, now = Date.now, t
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => { controller.abort(); reject(unavailable()); }, timeoutMs);
     });
-    pending = Promise.race([download(fetchImpl, now, controller.signal), timeout]).then(result => {
+    pending = Promise.race([load(fetchImpl, now, controller.signal, disk), timeout]).then(result => {
       cached = result;
       return result;
     }).catch(error => {

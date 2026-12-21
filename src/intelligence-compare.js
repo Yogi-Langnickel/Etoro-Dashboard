@@ -12,7 +12,8 @@
   const trends = {
     revenue: "Revenue · USD m", net: "Net income · USD m", operatingMargin: "Operating margin · %",
     netMargin: "Net margin · %", free: "Free cash flow · USD m", freeMargin: "Free cash flow margin · %",
-    performance: "Total return index · USD 100", pe: "Retrospective P/E · ×",
+    performance: "Issuer return · full USD history", commonUSD: "Shared dates · USD 100", commonAUD: "Shared dates · AUD 100",
+    pe: "Retrospective P/E · ×",
     archiveNet: "Archive · net income tag · millions", archiveRevenue: "Archive · revenue tag · millions"
   };
 
@@ -38,6 +39,33 @@
     return rec.history.map(r => [r.end, (annual.derived ? research.metrics(r.amounts) : r.amounts)[key]]);
   }
 
+  // Intersect exact reporting dates for every selected stock. Each issuer's
+  // benchmark uses its own rounded observations, even for the same index.
+  function commonSeries(cols, start, aud) {
+    const reports = cols.map(c => c.rec?.performance?.rows ?? []);
+    const valid = rows => rows.length >= 2 && rows.every(([date, value, index], i) =>
+      /^\d{4}-\d\d-\d\d$/.test(date) && finite(Date.parse(date)) && new Date(date).toISOString().startsWith(date) &&
+      (!i || rows[i - 1][0] < date) && finite(value) && value > 0 && finite(index) && index > 0);
+    if (reports.length < 2 || !reports.every(valid)) return null;
+    const dates = reports[0].map(row => row[0]).filter(date => reports.every(rows => rows.some(row => row[0] === date)));
+    if (dates.length < 2) return null;
+    const from = start ?? dates[0], available = dates.slice(0, -1);
+    if (!available.includes(from)) return { available, series: null };
+    const series = reports.map(rows => {
+      const base = rows.find(row => row[0] === from);
+      return rows.filter(([date]) => date >= from && dates.includes(date)).map(row => {
+        const growth = index => {
+          if (row[0] === from) return 100;
+          const value = aud ? history.attribution(from, row[0], base[index], row[index], "USD")?.aud :
+            change(row[index], base[index]);
+          return finite(value) ? 100 + value : null;
+        };
+        return [row[0], growth(1), growth(2)];
+      });
+    });
+    return { available, series, from, to: dates.at(-1) };
+  }
+
   function column(choice) {
     const { row, publication } = choice;
     const rec = row ? research.resolve(row) : publication;
@@ -46,9 +74,10 @@
     const archive = row && research.archive(row);
     const perf = rec?.performance;
     const total = i => perf && change(perf.rows.at(-1)[i], perf.rows[0][i]);
-    const status = row ? info.provider || (archive ? "ZanderL1337 · annual tags" : research.describe(row).summary) : "Public library";
+    const overview = info?.overview ?? choice.overview;
+    const status = row ? info.provider || (archive ? "ZanderL1337 · annual tags" : research.describe(row).summary) : overview ? "Issuer overview" : "Public library";
     return {
-      ...choice, rec, archive, series, annual: financials(rec),
+      ...choice, rec, overview, archive, series, annual: financials(rec),
       status: status + (info?.manual ? " · confirmed" : "") + (info?.retained ? " · retained" : ""),
       period: perf && perf.rows[0][0] + " – " + perf.rows.at(-1)[0],
       issuer: total(1), benchmark: total(2), fx: perf && history.audPerformance(perf),
@@ -71,14 +100,29 @@
     return button;
   }
 
-  function trendView(root, cols, key) {
+  function trendView(root, cols, key, shared) {
     const raw = key.startsWith("archive");
     const bases = new Set(cols.filter(c => c.archive).map(c => c.archive.taxonomy + " · " + c.archive.currency));
     if (raw && bases.size > 1) {
       root.append(note("Different archive currencies or accounting conventions. Review these annual tags separately in Research."));
       return;
     }
-    const series = cols.map(c => points(c, key));
+    if (key === "commonUSD" || key === "commonAUD") {
+      if (!shared) {
+        root.append(note("Select stocks with at least two identical full reporting dates, such as the public JPM and MA reports. Use full USD history for differing periods."));
+        return;
+      }
+      if (!shared.series) {
+        root.append(note("The selected start is unavailable. Choose another shared date."));
+        return;
+      }
+      const missing = shared.series[0].filter(row => !finite(row[1])).length;
+      root.append(note("Reinvested issuer indices rebased to 100 · " + shared.from + " to " + shared.to +
+        " · " + shared.series[0].length + " shared reporting dates. Observations include the issuer’s rounded S&P 500 comparison." +
+        (key === "commonAUD" ? " Missing FX dates affect " + missing + (missing === 1 ? " interval" : " intervals") + " from the base. " + history.fxStatus() : "")));
+      if (missing === shared.series[0].length - 1) return;
+    }
+    const series = shared?.series ?? cols.map(c => points(c, key));
     const values = series.flatMap(list => list.map(p => p[1])).filter(finite);
     const low = Math.min(0, ...values), high = Math.max(0, ...values);
     if (!values.length) {
@@ -110,7 +154,8 @@
         }
         const detail = node("details");
         detail.append(node("summary", "Observations"));
-        for (const [end, value] of list) detail.append(node("div", end + " · " + show(value, unit)));
+        for (const [end, value, benchmark] of list) detail.append(node("div", end + " · " + show(value, unit) +
+          (shared ? " · S&P 500 " + show(benchmark) : "")));
         const dates = node("small", null, "pi-chart-dates");
         dates.append(node("time", list[0][0]), " – ", node("time", list.at(-1)[0]));
         card.append(node("b", show(latest, unit)), graph, dates, detail);
@@ -118,7 +163,8 @@
       chart.append(card);
     }
     root.append(chart, note("Latest value above each chart. Common scale " + show(low, unit) + " to " + show(high, unit) +
-      ". Bars run from oldest to newest by observation. Dates and intervals can differ. A dash indicates a gap." +
+      ". Bars run from oldest to newest by observation." + (shared ? " Same reporting dates. Tables below retain each full period." : " Dates and intervals can differ.") +
+      " A dash indicates a gap." +
       (key.startsWith("archive") ? " ZanderL1337 · SEC XBRL tags can omit business lines and differ in scope or revision. No growth inferred." : "")));
   }
 
@@ -154,14 +200,20 @@
     const warning = dates.size > 1 ? "Fiscal year ends differ. " : "";
     root.append(note(warning + "Read each column on its own dates and basis. Dashes indicate missing or inapplicable evidence."));
     matrix(root, cols, "Evidence and scope", [
-      ["Name", c => c.row?.displayName ?? c.rec?.name],
-      ["Source", c => c.status], ["Evidence date", c => c.rec?.asOf ?? c.archive?.period],
-      ["Venue", c => c.row?.exchangeName ?? c.rec?.exchange],
-      ["Asset currency", c => c.row ? c.row.assetCurrency : c.rec.exchange ? "USD" : null],
+      ["Name", c => c.row?.displayName ?? c.rec?.name ?? c.overview?.name],
+      ["Source", c => c.status], ["Evidence date", c => c.rec?.asOf ?? c.overview?.period ?? c.archive?.period],
+      ["Venue", c => c.row?.exchangeName ?? c.rec?.exchange ?? c.overview?.exchange],
+      ["Asset currency", c => c.row ? c.row.assetCurrency : c.rec?.exchange ? "USD" : c.overview?.quote],
       ["Sector or industry", c => c.rec?.sector ?? c.row?.industryName],
-      ["Domicile or target", c => c.rec?.geography],
+      ["Domicile or target", c => c.rec?.geography ?? c.overview?.geography],
       ["Archive · raw tags", c => c.archive && (c.archive.issuerOnly ? "Issuer only · " : "") + c.archive.taxonomy + " · " + c.archive.currency + " · " + c.archive.history.length + " FY through " + c.archive.period + (c.archive.retained ? " · retained" : "")]
     ]);
+    for (const c of cols) if (c.overview) {
+      const detail = node("details", null, "research-brief");
+      detail.append(node("summary", c.label + " · " + c.overview.history.length + " fiscal years · " + c.overview.currency + " m"));
+      research.issuerOverview(detail, c.overview);
+      root.append(detail);
+    }
     if (cols.some(c => c.annual.current)) {
       matrix(root, cols, "Issuer financials · US GAAP · USD millions unless shown", [
         ["Fiscal year end", year], ["Revenue", current("revenue")], ["Revenue YoY", c => pct(c.annual.revenueGrowth)],
@@ -231,6 +283,7 @@
       row, label: (row.fieldReasons?.symbol ? "Unresolved" : row.symbol) + " · " + (row.scope ?? "direct") + " #" + (i + 1)
     }));
     const library = publications.map(publication => ({ publication, label: publication.symbol + " · public" }));
+    for (const overview of globalThis.PortfolioIssuerLinks?.reports ?? []) library.push({ overview, label: overview.symbol + " · issuer" });
     const choices = held.concat(library);
     function defaults() {
       const first = held.find(c => c.row === selected) ?? library[0];
@@ -252,11 +305,25 @@
     controls.append(pick, label);
     head.append(node("h3", "Company comparison"), action("Reset selection", () => {
       defaults();
+      state.start = null;
       metric.value = state.metric = "revenue";
       update();
       picker.focus();
     }));
     const charts = node("div"), output = node("div"), message = note("");
+    const start = node("select"), startLabel = node("label", "Common start");
+    startLabel.append(start);
+    const drawTrend = cols => {
+      charts.replaceChildren();
+      const common = metric.value === "commonUSD" || metric.value === "commonAUD";
+      const shared = common && commonSeries(cols, state.start, metric.value === "commonAUD");
+      if (shared) {
+        if (!controls.contains(startLabel)) controls.append(startLabel);
+        start.replaceChildren(...shared.available.map(date => new Option(date, date)));
+        start.value = state.start ?? shared.from;
+      } else startLabel.remove();
+      if (cols.length >= 2) trendView(charts, cols, metric.value, shared);
+    };
     message.setAttribute("role", "status");
     root.append(head, controls, badges, message, charts, output);
     const selectedColumns = () => state.picks.map(i => column(choices[i]));
@@ -266,12 +333,11 @@
       const elements = () => [...root.querySelectorAll("summary, .research-grid button")];
       const before = elements();
       const cols = selectedColumns();
-      charts.replaceChildren();
+      drawTrend(cols);
       output.replaceChildren();
       message.textContent = cols.length < 2 ? "Choose at least two instruments." :
         cols.length + " of 5 · public selections are independent of holdings. Refresh annual tags and historical FX in Coverage.";
       if (cols.length < 2) return;
-      trendView(charts, cols, metric.value);
       results(output, cols, open);
       const after = elements();
       for (const [i, prior] of before.entries()) {
@@ -288,7 +354,7 @@
         group.label = name;
         for (const c of items) {
           const index = choices.indexOf(c);
-          const option = new Option(c.label + " · " + (c.row?.displayName ?? c.publication?.name ?? "Unknown"), String(index));
+          const option = new Option(c.label + " · " + (c.row?.displayName ?? c.publication?.name ?? c.overview?.name ?? "Unknown"), String(index));
           option.disabled = state.picks.includes(index);
           group.append(option);
         }
@@ -299,6 +365,7 @@
       for (const i of state.picks) {
         const remove = action(choices[i].label + " ×", () => {
           state.picks.splice(state.picks.indexOf(i), 1);
+          state.start = null;
           update();
           picker.focus();
         });
@@ -312,16 +379,20 @@
       const i = Number(picker.value);
       if (!choices[i] || state.picks.includes(i)) return;
       state.picks.push(i);
+      state.start = null;
       update();
       if (picker.disabled) badges.lastElementChild.focus();
     });
     metric.addEventListener("change", () => {
       state.metric = metric.value;
-      charts.replaceChildren();
-      if (state.picks.length >= 2) trendView(charts, selectedColumns(), metric.value);
+      drawTrend(selectedColumns());
+    });
+    start.addEventListener("change", () => {
+      state.start = start.value;
+      drawTrend(selectedColumns());
     });
     update();
     return redraw;
   }
-  globalThis.PortfolioCompare = Object.freeze({ render, financials, points });
+  globalThis.PortfolioCompare = Object.freeze({ render, financials, points, commonSeries });
 })();
