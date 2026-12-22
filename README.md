@@ -574,6 +574,45 @@ Incident review and durable bug-learning workflow lives in
 qualifying bug lessons include transferability notes so the orchestrator can
 promote broadly useful learnings to workspace memory or affected repositories.
 
+## Private EODHD checks
+
+In Portfolio Intelligence, open **Coverage** and choose **Check local
+receipts** to inspect Finance Brief's existing EODHD coverage. The check
+reads a fixed research list from the private recurring archive, independently
+of broker data and the public demo series. Only aggregate coverage reaches
+the browser. Sparse prices and empty action responses cannot establish
+complete performance or risk histories.
+
+For a private per-listing report, run `node scripts/eodhd-evidence.mjs --check`.
+This uses local receipts without reading the credential or calling EODHD.
+Keep data and results for [personal use](https://eodhd.com/help/personal-use)
+only. Do not redistribute them or commit them to Git.
+
+Two separate commands check the existing Finance Brief credential.
+
+```sh
+node scripts/market-config-check.mjs --check
+node scripts/market-config-check.mjs --usage
+```
+
+The first checks local configuration offline. The second makes one
+[User API](https://eodhd.com/financial-apis/user-api) request and reports
+only status and validated Free quota information. Run it from a trusted
+local terminal without tracing. The CLI reads `~/.config/finance-brief/eodhd-token`
+from the operating system user's home. It requires a single owner-only
+regular file at mode `0600` and owner-controlled directories without symbolic
+links or group or other write access. Keep the existing file in place.
+There is no second key, browser access to the credential, or dependency on
+Finance Brief's running process.
+
+The [Free plan](https://eodhd.com/help/plans) includes a year of daily
+prices, splits and dividends. Finance Brief can use all 20 daily API units.
+The [usage check costs zero units](https://eodhd.com/financial-apis/api-limits).
+The reported day is UTC. A prior-day counter counts as zero today until
+the first metered request. All 20 units stay reserved for Finance Brief.
+Dashboard does not use extra credits or start paid access. A plan change
+requires separate authorization for new acquisition using the same file.
+
 ## Validation And Producer Portability
 
 Run `npm run check`, `npm run safety:public`, `npm audit --audit-level=moderate`

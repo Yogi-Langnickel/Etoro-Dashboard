@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmod, link, mkdtemp, readFile, realpath, rm, symlink, writeFile, mkdir, utimes } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, realpath, rm, symlink, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { samples, normalizeSample } from "../src/market-actions.mjs";
 import { sessions } from "../src/market-calendar.mjs";
-import { marketStore, marketConfigStatus, quarantineSample } from "../src/market-store.mjs";
+import { marketStore, quarantineSample } from "../src/market-store.mjs";
 import { createMarketHistory } from "../src/market-history.mjs";
 import { createRequestHandler } from "../src/server.mjs";
 import { loadOfflineEtoroConfig, denyOfflineProviderFetch } from "../src/offline-config.mjs";
@@ -176,25 +176,10 @@ test("identity gate rejects wrong issuer, currency, class, venue, future vintage
   assert.throws(() => normalizeSample("VTI", etf.eod, etf.splits, etf.div, { ...etf.fundamentals, Exchange: "NYSE" }, epoch));
 });
 
-test("config preflight remains value blind, private and separate from acquisition", async t => {
+test("the market store rejects a publicly accessible root", async t => {
   const { home, root } = await sandbox(t);
-  assert.equal(await marketConfigStatus(home), "missing");
   await mkdir(root, { mode: 0o700 });
-  const file = join(root, "eodhd.key");
-  await writeFile(file, "invalid input", { mode: 0o600 });
-  assert.equal(await marketConfigStatus(home), "invalid");
-  await writeFile(file, "synthetic-test-only\n");
-  assert.equal(await marketConfigStatus(home), "configured-unverified");
-  await chmod(file, 0o644);
-  assert.equal(await marketConfigStatus(home), "invalid");
-  await chmod(file, 0o600);
-  await link(file, join(home, "other"));
-  assert.equal(await marketConfigStatus(home), "invalid");
-  await rm(file);
-  await symlink(join(home, "other"), file);
-  assert.equal(await marketConfigStatus(home), "invalid");
   await chmod(root, 0o755);
-  assert.equal(await marketConfigStatus(home), "invalid");
   await assert.rejects(marketStore(home).read("AAPL", epoch));
 });
 

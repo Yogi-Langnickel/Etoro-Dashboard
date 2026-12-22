@@ -50,19 +50,6 @@ async function readPrivate(path, maxSize) {
   } finally { await file.close(); }
 }
 
-// Standalone, value-blind readiness check. No Dashboard route uses this.
-// A valid file is not evidence of subscription, entitlement or consent.
-export async function marketConfigStatus(home) {
-  try {
-    const root = await directory(home);
-    if (!root) return "missing";
-    const key = join(root, "eodhd.key");
-    if (!await inspect(key)) return "missing";
-    const text = await readPrivate(key, 256);
-    return /^[A-Za-z0-9._-]{12,240}\n?$/.test(text) ? "configured-unverified" : "invalid";
-  } catch { return "invalid"; }
-}
-
 function edition(sample, receivedAt) {
   const value = { metadata, listing: sample.symbol + ".US", receivedAt, sample };
   return { ...value, checksum: digest(value) };
