@@ -1,4 +1,4 @@
-// Deliberate, fixed public reads only. Browser selections never enter a request.
+// Deliberate, fixed reads only. Browser selections never enter a request.
 (() => {
   "use strict";
   const quant = globalThis.PortfolioQuant;
@@ -307,6 +307,77 @@
     };
   }
 
+  function receiptCounts(payload) {
+    const d = payload?.data;
+    const count = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+    requireValid(payload?.ok === true && d?.listings === 10 &&
+      validDate(d.from) && validDate(d.to) && Date.parse(d.to) - Date.parse(d.from) === 13 * 86400000 &&
+      d.to <= new Date().toISOString().slice(0, 10) &&
+      count(d.conflicts, 10) && count(d.identities, 10 - d.conflicts) && count(d.rejected, 280) &&
+      [d.prices, d.splits, d.dividends].every(n => count(n, d.identities)) &&
+      count(d.bars, 280) && d.bars >= d.prices && (!d.bars || d.prices > 0) &&
+      count(d.splitEvents, d.splits ? 280 * 181 : 0) && count(d.dividendEvents, d.dividends ? 280 * 181 : 0) &&
+      (d.identities ? d.status === "partial" && validTime(d.latestAt) && d.latestAt.slice(0, 10) >= d.from &&
+        d.latestAt.slice(0, 10) <= d.to && Date.parse(d.latestAt) <= Date.now() + 60000 :
+        d.status === "unavailable" && d.latestAt === null));
+    return d;
+  }
+
+  let receiptRequest;
+  function mountReceipts(root) {
+    const panel = el("section", null, "pi-market"), status = note(""), results = el("div");
+    panel.setAttribute("aria-label", "EODHD receipt coverage");
+    status.setAttribute("role", "status");
+    const check = button("Check local receipts", async () => {
+      if (receiptRequest) return;
+      const request = new AbortController();
+      receiptRequest = request;
+      const timer = setTimeout(() => request.abort(), 15000);
+      check.setAttribute("aria-disabled", "true");
+      status.textContent = "Checking private receipts…";
+      results.replaceChildren();
+      try {
+        const response = await fetch("/api/research/eodhd-evidence", {
+          method: "POST", headers: { "X-Market-Request": "1" }, signal: request.signal,
+          credentials: "omit", cache: "no-store", redirect: "error"
+        });
+        requireValid(response.ok);
+        const d = receiptCounts(await response.json());
+        if (receiptRequest !== request) return;
+        status.textContent = (d.identities ? "Partial coverage" : "No verified listings. The archive may be missing or unreadable.") +
+          " · receipt window " + d.from + " to " + d.to + " UTC" +
+          (d.latestAt ? " · latest usable receipt " + d.latestAt.slice(0, 16).replace("T", " ") + " UTC" : "");
+        if (!d.identities) {
+          if (d.rejected || d.conflicts) results.append(note(d.rejected + " receipts excluded · " + d.conflicts +
+            " listings withheld for conflicts."));
+          return;
+        }
+        const cards = el("div", null, "market-cards");
+        for (const [label, n] of [["Directory matches", d.identities], ["Daily prices", d.prices],
+          ["Split responses", d.splits], ["Dividend responses", d.dividends]]) {
+          const card = el("div");
+          card.append(el("span", label), el("strong", n + " / " + d.listings));
+          cards.append(card);
+        }
+        const events = (listings, rows) => !listings ? "unverified" : rows ? rows + " reported" : "empty responses";
+        results.append(cards, note((d.bars ? d.bars + " daily observations" : "Prices unverified") + " · Splits — " + events(d.splits, d.splitEvents) +
+          " · Dividends — " + events(d.dividends, d.dividendEvents) + ". Empty responses cannot rule out actions."),
+          note(d.rejected + " receipts excluded · " + d.conflicts + " listings withheld for conflicts. " +
+            "These checks cover a fixed research list. They cannot establish a complete history for returns or risk."));
+      } catch {
+        if (receiptRequest === request) status.textContent = "Local receipts unavailable or invalid.";
+      } finally {
+        clearTimeout(timer);
+        if (receiptRequest === request) receiptRequest = null;
+        check.setAttribute("aria-disabled", "false");
+      }
+    });
+    panel.append(el("h4", "EODHD receipt coverage"),
+      note("Check Finance Brief’s private research archive locally. All 20 daily free calls stay reserved for Finance Brief."),
+      check, status, results);
+    root.append(panel);
+  }
+
   function mount(root, page, view, row, audit) {
     const panel = el("section", null, "pi-market");
     const title = page === "coverage" ? "Daily price archive" : page === "compare" ? "Compare daily histories" : "Historical investment";
@@ -335,6 +406,7 @@
     box.append(content);
     if (page === "history") root.prepend(panel);
     else root.append(panel);
+    if (page === "coverage") mountReceipts(root);
     let prior, repaint, selection = {};
     update = () => {
       if (!panel.isConnected) return;
@@ -643,5 +715,10 @@
     return render;
   }
   globalThis.PortfolioMarket = Object.freeze({ mount, reset, validate, rangeFor, risk, linked, describe,
-    refresh: () => update?.(), detach: listener => { update = null; changed = listener; } });
+    refresh: () => update?.(), detach: listener => {
+      receiptRequest?.abort();
+      receiptRequest = null;
+      update = null;
+      changed = listener;
+    } });
 })();

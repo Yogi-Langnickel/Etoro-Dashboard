@@ -173,6 +173,7 @@ test("server exposes only internal API routes and no execution routes", () => {
     "/api/research/market-history",
     "/api/research/market-history/resume",
     "/api/research/market-history/refresh",
+    "/api/research/eodhd-evidence",
     "/api/research/fx-history",
     "/api/research/filing-history",
     "/api/research/crypto-history",
@@ -2312,6 +2313,43 @@ test("fixed public research routes reject account inputs and stay offline with Y
     assert.equal(reads, 0);
     assert.deepEqual((await callHandler(handler, { url: route })).json, { ok: true, data: { synthetic: true } });
     assert.equal(reads, 1);
+  }
+});
+
+test("private receipt checks require an explicit local request and expose only summary fields", async () => {
+  const url = "/api/research/eodhd-evidence", method = "POST";
+  const origin = "http://localhost:4173", headers = { origin, "x-market-request": "1" };
+  const summary = { status: "partial", from: "2026-12-09", to: "2026-12-22", latestAt: "2026-12-21T12:00:00.000Z",
+    listings: 10, identities: 3, prices: 2, bars: 5, splits: 1, splitEvents: 0, dividends: 2, dividendEvents: 2, rejected: 1, conflicts: 0 };
+  let reads = 0, accounts = 0;
+  const options = {
+    loadConfig: () => { accounts++; },
+    readEodhdEvidence: async (...args) => {
+      reads++;
+      assert.equal(args.length, 0);
+      return { ...summary, detail: "private" };
+    }
+  };
+  const handler = createRequestHandler(options);
+  for (const [overrides, status] of [
+    [{ method: "GET" }, 405], [{ headers: { origin } }, 403], [{ headers: { "x-market-request": "1" } }, 403],
+    [{ headers: { ...headers, host: "external.invalid" } }, 403],
+    [{ headers: { ...headers, origin: "http://localhost:3000" } }, 403],
+    [{ url: url + "?file=private" }, 400], [{ body: "private" }, 400],
+    [{ headers: { ...headers, "transfer-encoding": "chunked" } }, 400]
+  ]) assert.equal((await callHandler(handler, { method, url, headers, ...overrides })).status, status);
+  for (const offline of [{ loadConfig: loadOfflineEtoroConfig }, { fetchEndpoint: denyOfflineProviderFetch }]) {
+    assert.equal((await callHandler(createRequestHandler({ ...options, ...offline }), { method, url, headers })).status, 503);
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual((await callHandler(handler, { method, url, headers })).json, { ok: true, data: summary });
+  assert.equal(reads, 1);
+  assert.equal(accounts, 0);
+  for (const readEodhdEvidence of [() => { throw new Error("private"); },
+    () => ({ ...summary, latestAt: "private" }), () => ({ ...summary, bars: { detail: "private" } })]) {
+    const failed = await callHandler(createRequestHandler({ readEodhdEvidence }), { method, url, headers });
+    assert.equal(failed.status, 503);
+    assert.deepEqual(failed.json, { ok: false, error: { code: "EVIDENCE_UNAVAILABLE" } });
   }
 });
 

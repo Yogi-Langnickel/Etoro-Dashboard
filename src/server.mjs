@@ -72,6 +72,7 @@ export const INTERNAL_API_ROUTES = Object.freeze([
   "/api/research/market-history",
   "/api/research/market-history/resume",
   "/api/research/market-history/refresh",
+  "/api/research/eodhd-evidence",
   "/api/research/fx-history",
   "/api/research/filing-history",
   "/api/research/crypto-history",
@@ -606,6 +607,28 @@ async function handleBotConfigUpdate(request, response, options) {
   }
 }
 
+// Project the private reader onto a count-only contract, even if the local
+// CLI later gains listing details. No account or market request is involved.
+async function receiptSummary(reader) {
+  const read = reader ?? (await import("./eodhd-evidence.mjs")).readEodhdEvidence;
+  const result = await read();
+  const { status, from, to, latestAt } = result;
+  const date = value => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) &&
+    new Date(value).toISOString().slice(0, 10) === value;
+  if (!["partial", "unavailable"].includes(status) || !date(from) || !date(to) ||
+      !(latestAt === null || (typeof latestAt === "string" && new Date(latestAt).toISOString() === latestAt))) {
+    throw new Error("Invalid receipt summary");
+  }
+  const summary = { status, from, to, latestAt };
+  for (const field of ["listings", "identities", "prices", "bars", "splits", "splitEvents",
+    "dividends", "dividendEvents", "rejected", "conflicts"]) {
+    const n = result[field];
+    if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid receipt count");
+    summary[field] = n;
+  }
+  return summary;
+}
+
 async function handleApiRoute(pathname, response, options) {
   const loadConfig = options.loadConfig ?? loadEtoroConfig;
   const fetchEndpoint = options.fetchEndpoint ?? fetchReadOnlyEndpoint;
@@ -636,6 +659,7 @@ async function handleApiRoute(pathname, response, options) {
     "/api/research/market-history": ["MARKET", readMarket],
     "/api/research/market-history/resume": ["MARKET", () => readMarket("resume")],
     "/api/research/market-history/refresh": ["MARKET", () => readMarket("refresh")],
+    "/api/research/eodhd-evidence": ["EVIDENCE", () => receiptSummary(options.readEodhdEvidence)],
     "/api/research/fx-history": ["FX_HISTORY", options.fetchFxHistory ?? publicFxHistory],
     "/api/research/filing-history": ["FILING_HISTORY", options.fetchFilingHistory ?? publicFilingHistory],
     "/api/research/annual-facts": ["FACTS", options.fetchAnnualFacts ?? publicAnnualFacts],
@@ -911,7 +935,8 @@ export function createRequestHandler(options = {}) {
     const pathname = url.pathname;
 
     if (pathname.startsWith("/api/")) {
-      if (pathname === "/api/research/market-history/resume" || pathname === "/api/research/market-history/refresh") {
+      if (pathname === "/api/research/market-history/resume" || pathname === "/api/research/market-history/refresh" ||
+          pathname === "/api/research/eodhd-evidence") {
         if (request.method !== "POST") {
           sendJson(response, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED" } });
           return;

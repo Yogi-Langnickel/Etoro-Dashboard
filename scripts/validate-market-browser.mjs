@@ -17,7 +17,7 @@ try {
   const origin = "http://127.0.0.1:" + dashboard.address().port;
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
-  let errors = 0, calls = 0, resume;
+  let errors = 0, calls = 0, resume, receiptCalls = 0;
   page.on("pageerror", () => errors++);
   await page.clock.setFixedTime(new Date("2026-12-22T00:00:00.000Z"));
   const rows = sessions.map((date, i) => {
@@ -41,6 +41,21 @@ try {
   await page.route("**/*", async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.origin !== origin) { errors++; return route.abort(); }
+    if (url.pathname === "/api/research/eodhd-evidence") {
+      receiptCalls++;
+      assert.equal(request.method(), "POST");
+      assert.equal(request.headers()["x-market-request"], "1");
+      assert.equal(request.headers().origin, origin);
+      assert.equal(request.postData(), null);
+      assert.equal(url.search, "");
+      const data = { status: "partial", from: "2026-12-09", to: "2026-12-22", latestAt: "2026-12-21T12:00:00.000Z",
+        listings: 10, identities: 7, prices: 4, bars: 11, splits: 5, splitEvents: 0, dividends: 0,
+        dividendEvents: 0, rejected: 1, conflicts: 2 };
+      if (receiptCalls === 2) data.prices = 8;
+      if (receiptCalls === 3) Object.assign(data, { status: "unavailable", latestAt: null, identities: 0,
+        prices: 0, bars: 0, splits: 0 });
+      return route.fulfill({ json: { ok: true, data } });
+    }
     if (!url.pathname.startsWith("/api/research/market-history")) return route.continue();
     calls++;
     assert.equal(request.postData(), null);
@@ -144,6 +159,23 @@ try {
   const list = page.locator(".pi-audit tbody");
   const evidence = page.locator(".pi-audit-controls").getByLabel("Evidence");
   const check = panel.getByRole("button", { name: "Check local archive" });
+  const receipts = page.getByRole("region", { name: "EODHD receipt coverage" });
+  const read = receipts.getByRole("button", { name: "Check local receipts" });
+  assert.equal(receiptCalls, 0);
+  await read.press("Enter");
+  await receipts.getByText(/latest usable receipt 2026-12-21 12:00 UTC/).waitFor();
+  assert.match(await receipts.innerText(), /7 \/ 10/);
+  assert.match(await receipts.innerText(), /Splits — empty responses · Dividends — unverified/);
+  assert.equal(await receipts.evaluate(el => el.scrollWidth > el.clientWidth + 2), false);
+  assert.ok(await read.evaluate(e => document.activeElement === e));
+  await read.press("Enter");
+  await receipts.getByText(/Local receipts unavailable or invalid/).waitFor();
+  assert.doesNotMatch(await receipts.innerText(), /7 \/ 10/);
+  await read.press("Enter");
+  await receipts.getByText(/No verified listings/).waitFor();
+  assert.doesNotMatch(await receipts.innerText(), /daily observations|empty responses/);
+  assert.doesNotMatch(await list.innerText(), /EODHD/);
+  assert.equal(calls, 4);
   for (const clear of [true, false]) {
     await check.press("Enter");
     await list.getByText(/EODHD/).waitFor();
@@ -163,6 +195,7 @@ try {
     await evidence.selectOption({ label: "All holdings" });
     assert.doesNotMatch(await list.innerText(), /EODHD/);
   }
+  assert.equal(receiptCalls, 3);
   assert.equal(errors, 0);
   console.log("Synthetic market browser checks passed.");
 } finally {
