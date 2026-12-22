@@ -147,6 +147,9 @@ try {
   assert.equal(await panel.locator("svg").count(), 0);
   assert.doesNotMatch(await panel.innerText(), /Selected holding matches AMZN/);
   assert.match(await panel.innerText(), /1 request\b/);
+  // Drive snapshots explicitly below. The app's periodic freshness tick
+  // would otherwise replace the synthetic portfolio with the offline one.
+  await page.addInitScript(() => { window.setInterval = () => 0; });
   await page.reload();
   await page.waitForLoadState("networkidle");
   await page.evaluate(() => {
@@ -166,6 +169,8 @@ try {
   await receipts.getByText(/latest usable receipt 2026-12-21 12:00 UTC/).waitFor();
   assert.match(await receipts.innerText(), /7 \/ 10/);
   assert.match(await receipts.innerText(), /Splits — empty responses · Dividends — unverified/);
+  assert.match(await receipts.innerText(), /receipt dates checked 2026-12-09 to 2026-12-22 \(14 UTC days\)/);
+  assert.match(await receipts.innerText(), /180 days from its session.*distinct event once/);
   assert.equal(await receipts.evaluate(el => el.scrollWidth > el.clientWidth + 2), false);
   assert.ok(await read.evaluate(e => document.activeElement === e));
   await read.press("Enter");
@@ -195,15 +200,38 @@ try {
     await evidence.selectOption({ label: "All holdings" });
     assert.doesNotMatch(await list.innerText(), /EODHD/);
   }
+  // Hold a decoded response until after reset, when abort alone cannot
+  // prevent the old panel from receiving a late result.
+  const oldPanel = await receipts.elementHandle();
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      if (args[0] !== "/api/research/eodhd-evidence") return original(...args);
+      window.fetch = original;
+      const response = await original(...args);
+      return { ok: response.ok, json: async () => {
+        const value = await response.json();
+        await new Promise(resolve => { window.releaseReceipt = resolve; });
+        return value;
+      } };
+    };
+  });
+  await read.press("Enter");
+  await page.waitForFunction(() => !!window.releaseReceipt);
   await page.evaluate(() => {
     PortfolioIntelligence.sync({ view: null, preferred: "AUD", fx: null, state: "unavailable" });
     PortfolioIntelligence.open("history");
+    window.releaseReceipt();
   });
   await read.waitFor();
-  assert.equal(receiptCalls, 3);
+  await page.waitForFunction(panel => panel.querySelector("button").getAttribute("aria-disabled") === "false", oldPanel);
+  assert.equal(await oldPanel.evaluate(el => el.isConnected), false);
+  assert.doesNotMatch(await oldPanel.textContent(), /latest usable receipt/);
+  assert.doesNotMatch(await receipts.innerText(), /latest usable receipt/);
+  assert.equal(receiptCalls, 4);
   await read.press("Enter");
   await receipts.getByText(/latest usable receipt 2026-12-21 12:00 UTC/).waitFor();
-  assert.equal(receiptCalls, 4);
+  assert.equal(receiptCalls, 5);
   assert.equal(calls, 7);
   assert.equal(errors, 0);
   console.log("Synthetic market browser checks passed.");

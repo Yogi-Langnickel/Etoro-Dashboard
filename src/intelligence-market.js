@@ -345,7 +345,7 @@
         const d = receiptCounts(await response.json());
         if (receiptRequest !== request) return;
         status.textContent = (d.identities ? "Partial coverage" : "No verified listings. The archive may be missing or unreadable.") +
-          " · receipt window " + d.from + " to " + d.to + " UTC" +
+          " · receipt dates checked " + d.from + " to " + d.to + " (14 UTC days)" +
           (d.latestAt ? " · latest usable receipt " + d.latestAt.slice(0, 16).replace("T", " ") + " UTC" : "");
         if (!d.identities) {
           if (d.rejected || d.conflicts) results.append(note(d.rejected + " receipts excluded · " + d.conflicts +
@@ -361,7 +361,8 @@
         }
         const events = (listings, rows) => !listings ? "unverified" : rows ? rows + " reported" : "empty responses";
         results.append(cards, note((d.bars ? d.bars + " daily observations" : "Prices unverified") + " · Splits — " + events(d.splits, d.splitEvents) +
-          " · Dividends — " + events(d.dividends, d.dividendEvents) + ". Empty responses cannot rule out actions."),
+          " · Dividends — " + events(d.dividends, d.dividendEvents) + ". Each action request looks back 180 days from its session. " +
+          "Counts include each distinct event once across requests. Empty responses cannot rule out actions."),
           note(d.rejected + " receipts excluded · " + d.conflicts + " listings withheld for conflicts. " +
             "These checks cover a fixed research list. They cannot establish a complete history for returns or risk."));
       } catch {
