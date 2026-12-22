@@ -576,8 +576,8 @@ promote broadly useful learnings to workspace memory or affected repositories.
 
 ## Private EODHD checks
 
-In Portfolio Intelligence, open **Coverage** and choose **Check local
-receipts** to inspect Finance Brief's existing EODHD coverage. The check
+In Portfolio Intelligence, open **Coverage** or, without holdings, **History**.
+Under **EODHD receipt coverage**, choose **Check local receipts**. The check
 reads a fixed research list from the private recurring archive, independently
 of broker data and the public demo series. Only aggregate coverage reaches
 the browser. Sparse prices and empty action responses cannot establish
