@@ -195,7 +195,16 @@ try {
     await evidence.selectOption({ label: "All holdings" });
     assert.doesNotMatch(await list.innerText(), /EODHD/);
   }
+  await page.evaluate(() => {
+    PortfolioIntelligence.sync({ view: null, preferred: "AUD", fx: null, state: "unavailable" });
+    PortfolioIntelligence.open("history");
+  });
+  await read.waitFor();
   assert.equal(receiptCalls, 3);
+  await read.press("Enter");
+  await receipts.getByText(/latest usable receipt 2026-12-21 12:00 UTC/).waitFor();
+  assert.equal(receiptCalls, 4);
+  assert.equal(calls, 7);
   assert.equal(errors, 0);
   console.log("Synthetic market browser checks passed.");
 } finally {

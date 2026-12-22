@@ -324,7 +324,7 @@
   }
 
   let receiptRequest;
-  function mountReceipts(root) {
+  function receiptPanel() {
     const panel = el("section", null, "pi-market"), status = note(""), results = el("div");
     panel.setAttribute("aria-label", "EODHD receipt coverage");
     status.setAttribute("role", "status");
@@ -375,7 +375,7 @@
     panel.append(el("h4", "EODHD receipt coverage"),
       note("Check Finance Brief’s private research archive locally. All 20 daily free calls stay reserved for Finance Brief."),
       check, status, results);
-    root.append(panel);
+    return panel;
   }
 
   function mount(root, page, view, row, audit) {
@@ -406,7 +406,8 @@
     box.append(content);
     if (page === "history") root.prepend(panel);
     else root.append(panel);
-    if (page === "coverage") mountReceipts(root);
+    // Coverage requires a holding. The research archive is independent.
+    if (page === "coverage" || (page === "history" && !row)) panel.after(receiptPanel());
     let prior, repaint, selection = {};
     update = () => {
       if (!panel.isConnected) return;
